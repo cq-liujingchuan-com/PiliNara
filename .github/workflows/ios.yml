@@ -8,17 +8,35 @@ on:
         required: false
         default: ""
         type: string
+      runs-on:
+        description: "运行 runner 的标签；留空用 macos-26，自托管 Mac 填 self-hosted-mac"
+        required: false
+        default: ""
+        type: string
   workflow_dispatch:
 
 jobs:
   build-macos-app:
     name: Release IOS
-    runs-on: macos-26
+    runs-on: ${{ inputs.runs-on || 'macos-26' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Ensure PowerShell
+        shell: bash
+        run: |
+          # build.ps1 / patch.ps1 依赖 pwsh。GitHub 托管 macOS 镜像自带 pwsh，
+          # 自托管 Mac 上没有时在此补装（已存在则直接跳过，不影响托管 runner）。
+          if command -v pwsh >/dev/null 2>&1; then
+            echo "pwsh 已就绪：$(pwsh -v)"
+            exit 0
+          fi
+          echo "未找到 pwsh，尝试通过 Homebrew 安装…"
+          brew install --cask powershell
+          pwsh -v
 
       - name: Setup flutter
         uses: subosito/flutter-action@v2
