@@ -1,0 +1,23 @@
+name: iOS Unsigned
+
+# 仅用于个人自用的未签名 IPA 构建：推送到 main 即自动出包。
+# 复用上游的 ios.yml（含 patch.ps1 打 Flutter 补丁 + 版本注入），
+# 不复制构建步骤，避免上游更新后两套逻辑漂移。
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    name: Release IOS
+    uses: ./.github/workflows/ios.yml
+    permissions: write-all
+    with:
+      tag: ""
