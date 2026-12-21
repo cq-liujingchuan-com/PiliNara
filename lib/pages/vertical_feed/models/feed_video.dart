@@ -12,6 +12,7 @@ class FeedVideo {
     this.title,
     this.upName,
     this.upMid,
+    this.upAvatar,
     this.viewCount,
     this.danmakuCount,
     this.likeCount,
@@ -29,6 +30,9 @@ class FeedVideo {
 
   String? upName;
   int? upMid;
+
+  /// UP 主头像：推荐流卡片不带，取到播放地址或详情后回填
+  String? upAvatar;
   int? viewCount;
   int? danmakuCount;
   int? likeCount;
@@ -68,6 +72,7 @@ class FeedVideo {
     title: detail.title,
     upName: detail.owner?.name,
     upMid: detail.owner?.mid,
+    upAvatar: detail.owner?.face,
     viewCount: detail.stat?.view,
     danmakuCount: detail.stat?.danmaku,
     likeCount: detail.stat?.like,

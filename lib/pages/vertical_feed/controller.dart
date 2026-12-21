@@ -9,6 +9,7 @@ import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/danmaku_density_trend.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/share_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -32,6 +33,10 @@ class VerticalFeedController extends GetxController {
   final RxBool end = RxBool(false);
   final RxnString listError = RxnString();
   final RxnString itemError = RxnString();
+
+  /// 当前视频的高能进度条数据：与常规视频页同一套弹幕密度算法
+  final RxList<double> dmTrend = <double>[].obs;
+  int _dmTrendToken = 0;
 
   /// 推荐流分页游标（fresh_idx）
   int _page = 0;
@@ -206,6 +211,7 @@ class VerticalFeedController extends GetxController {
     final video = videos[index];
     final bvid = video.bvid;
     if (bvid == null) return;
+    if (video.upAvatar == null) unawaited(_loadUpAvatar(video));
     final token = ++_playToken;
     itemError.value = null;
     try {
@@ -220,6 +226,8 @@ class VerticalFeedController extends GetxController {
                 response.cid ??
                 (pages != null && pages.isNotEmpty ? pages.first.cid : null);
             video.cid = cid;
+            video.upAvatar = response.owner?.face ?? video.upAvatar;
+            video.upMid ??= response.owner?.mid;
           case Error(:final errMsg):
             itemError.value = errMsg ?? '视频信息获取失败';
             return;
@@ -316,12 +324,53 @@ class VerticalFeedController extends GetxController {
       width: target.width,
       height: target.height,
     );
+    unawaited(_loadDmTrend(video, data.timeLength ?? 0));
+  }
+
+  /// 推荐流卡片没有 UP 头像，补一次详情接口；失败就继续用首字母兜底
+  Future<void> _loadUpAvatar(FeedVideo video) async {
+    final bvid = video.bvid;
+    if (_closed || bvid == null || bvid.isEmpty) return;
+    try {
+      final res = await VideoHttp.videoIntro(bvid: bvid);
+      if (_closed) return;
+      if (res case Success(:final response)) {
+        final face = response.owner?.face;
+        if (face != null && face.isNotEmpty) {
+          video
+            ..upAvatar = face
+            ..upMid ??= response.owner?.mid;
+          videos.refresh();
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// 高能进度条：复用 [DanmakuDensityTrend]，与视频页同一条曲线算法
+  Future<void> _loadDmTrend(FeedVideo video, int durationMs) async {
+    final token = ++_dmTrendToken;
+    dmTrend.clear();
+    final cid = video.cid;
+    if (_closed || cid == null) return;
+    if (!plPlayerController.dmChartSource.enableLocalDensity) return;
+    final ms = durationMs > 0 ? durationMs : video.duration * 1000;
+    if (ms <= 0) return;
+    try {
+      final trend = await DanmakuDensityTrend.build(
+        cid: cid,
+        durationMs: ms,
+        shouldCancel: () => token != _dmTrendToken || _closed,
+      );
+      if (token != _dmTrendToken || _closed || trend == null) return;
+      dmTrend.value = trend;
+    } catch (_) {}
   }
 
   void onPageChanged(int index) {
     if (index == currentIndex.value) return;
     currentIndex.value = index;
     itemError.value = null;
+    dmTrend.clear();
     unawaited(play(index));
     // 快到底部时续拉，保持「一直能往下滑」
     if (index >= videos.length - 3 && !end.value) {
@@ -441,6 +490,16 @@ class VerticalFeedController extends GetxController {
   }
 
   /// 收藏/评论等完整交互沿用常规视频页，避免在竖屏流里重造面板
+  /// UP 头像/名字沿用全局做法：点了直接进 UP 空间
+  void toUpSpace() {
+    final mid = currentVideo?.upMid;
+    if (mid == null || mid <= 0) {
+      SmartDialog.showToast('UP 信息尚未就绪');
+      return;
+    }
+    Get.toNamed('/member?mid=$mid');
+  }
+
   void openVideoPage() {
     final video = currentVideo;
     final cid = video?.cid;

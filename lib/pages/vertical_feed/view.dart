@@ -1,13 +1,13 @@
-import 'dart:async';
-
 import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
 import 'package:PiliPlus/pages/danmaku/view.dart';
 import 'package:PiliPlus/pages/vertical_feed/controller.dart';
 import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
+import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/player_progress_bar.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:media_kit_video/media_kit_video.dart';
 
 /// 竖屏模式：全屏竖屏推荐流，上下滑动切换视频，和 B 站首页竖屏一样。
 class VerticalFeedPage extends StatefulWidget {
@@ -238,19 +238,15 @@ class _FeedItemPage extends StatelessWidget {
   Widget _playerLayer() {
     return Obx(() {
       final player = controller.plPlayerController;
-      final videoController = player.videoController;
-      if (videoController == null) return const SizedBox.shrink();
       final videoFit = player.videoFit.value;
+      if (player.videoController == null) return const SizedBox.shrink();
       return Transform.flip(
         flipX: player.flipX.value,
         flipY: player.flipY.value,
         child: FittedBox(
           fit: videoFit.boxFit,
           clipBehavior: Clip.hardEdge,
-          child: SimpleVideo(
-            controller: videoController,
-            aspectRatio: videoFit.aspectRatio,
-          ),
+          child: _VideoSurface(player: player, videoFit: videoFit),
         ),
       );
     });
@@ -346,6 +342,50 @@ class _FeedItemPage extends StatelessWidget {
   }
 }
 
+/// 播放器纹理层：和播放页一样按视频比例撑开盒子。
+///
+/// media_kit 的 SimpleVideo 在播放器还没报出宽高时返回零尺寸的 SizedBox，
+/// 于是只剩声音；这里宽高未知时按画面比例兜底，不再依赖那一次性判断。
+class _VideoSurface extends StatelessWidget {
+  const _VideoSurface({required this.player, required this.videoFit});
+
+  final PlPlayerController player;
+  final VideoFitType videoFit;
+
+  @override
+  Widget build(BuildContext context) {
+    final videoController = player.videoController;
+    if (videoController == null) return const SizedBox.shrink();
+    final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
+    return ListenableBuilder(
+      listenable: Listenable.merge([videoController.id, videoController.rect]),
+      builder: (context, _) {
+        final id = videoController.id.value;
+        if (id == null) return const SizedBox.shrink();
+        final rect = videoController.rect.value;
+        final double height;
+        final double width;
+        if (rect == null || rect.width <= 1 || rect.height <= 1) {
+          final ratio = videoFit.aspectRatio ??
+              (player.isVertical ? 9 / 16 : 16 / 9);
+          height = 1080;
+          width = height * ratio;
+        } else {
+          height = rect.height / devicePixelRatio;
+          width = videoFit.aspectRatio == null
+              ? rect.width / devicePixelRatio
+              : height * videoFit.aspectRatio!;
+        }
+        return SizedBox(
+          width: width,
+          height: height,
+          child: Texture(textureId: id, filterQuality: FilterQuality.low),
+        );
+      },
+    );
+  }
+}
+
 class _Scrim extends StatelessWidget {
   const _Scrim();
 
@@ -436,29 +476,43 @@ class _ActionRail extends StatelessWidget {
         clipBehavior: Clip.none,
         alignment: Alignment.topCenter,
         children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(color: Colors.white, width: 1.4),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: DecoratedBox(
-              decoration: const BoxDecoration(
+          GestureDetector(
+            onTap: () {
+              feedBack();
+              controller.toUpSpace();
+            },
+            child: Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: Color(0xFF555555),
+                border: Border.all(color: Colors.white, width: 1.4),
               ),
-              child: Center(
-                child: Text(
-                  _upInitial(video),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
+              clipBehavior: Clip.antiAlias,
+              // 头像与点击都沿用全局做法：有真头像就显示，点了进 UP 空间
+              child: video.upAvatar == null
+                  ? DecoratedBox(
+                      decoration: const BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Color(0xFF555555),
+                      ),
+                      child: Center(
+                        child: Text(
+                          _upInitial(video),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    )
+                  : NetworkImgLayer(
+                      type: .avatar,
+                      width: 44,
+                      height: 44,
+                      src: video.upAvatar,
+                    ),
             ),
           ),
           if (!video.isFollowed)
@@ -663,68 +717,25 @@ class _FeedProgressBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final player = controller.plPlayerController;
     return Obx(() {
-      final player = controller.plPlayerController;
-      final duration = player.duration.value * 1000;
       final position = player.position.value;
-      final buffered = player.buffered.value;
-      final progress = duration > 0
-          ? (position / duration).clamp(0.0, 1.0)
-          : 0.0;
-      final bufferedProgress = duration > 0
-          ? (buffered / duration).clamp(0.0, 1.0)
-          : 0.0;
+      final duration = player.duration.value * 1000;
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final width = constraints.maxWidth;
-              void seek(double dx) {
-                if (duration <= 0) return;
-                final ratio = (dx / width).clamp(0.0, 1.0);
-                unawaited(controller.seekTo((duration * ratio).round()));
-              }
-
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapDown: (details) => seek(details.localPosition.dx),
-                onHorizontalDragUpdate: (details) =>
-                    seek(details.localPosition.dx),
-                child: SizedBox(
-                  height: 16,
-                  child: Center(
-                    child: Stack(
-                      alignment: Alignment.centerLeft,
-                      children: [
-                        Container(
-                          height: 3,
-                          decoration: BoxDecoration(
-                            color: Colors.white24,
-                            borderRadius: BorderRadius.circular(2),
-                          ),
-                        ),
-                        FractionallySizedBox(
-                          widthFactor: bufferedProgress,
-                          child: Container(
-                            height: 3,
-                            color: Colors.white38,
-                          ),
-                        ),
-                        FractionallySizedBox(
-                          widthFactor: progress,
-                          child: Container(
-                            height: 3,
-                            color: const Color(0xFFFB7299),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            },
+          // 复用播放页那条进度条：进度、缓冲、分段、看点、高能条同一份代码
+          Obx(
+            () => PlPlayerProgressBar(
+              controller: player,
+              dmTrend: controller.dmTrend,
+              interactive: true,
+              barHeight: 3,
+              thumbRadius: 3,
+              color: const Color(0xFFFB7299),
+            ),
           ),
+          const SizedBox(height: 4),
           Row(
             children: [
               Text(

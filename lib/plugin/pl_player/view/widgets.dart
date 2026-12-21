@@ -35,12 +35,26 @@ Widget buildDmChart(
   VideoDetailController videoDetailController, [
   double offset = 0,
   bool fixedLayoutHeight = false,
-]) {
-  final bottomMargin =
+]) => buildDmChartRaw(
+  color: color,
+  dmTrend: dmTrend,
+  offset: offset,
+  fixedLayoutHeight: fixedLayoutHeight,
+  shiftForViewPoints:
       videoDetailController.viewPointList.isNotEmpty &&
-          videoDetailController.showVP.value
-      ? 19.25 + offset
-      : 4.25 + offset;
+      videoDetailController.showVP.value,
+);
+
+/// 与 [buildDmChart] 同一份绘制，供拿不到 [VideoDetailController] 的页面
+/// （竖屏流）复用同一条高能进度条。
+Widget buildDmChartRaw({
+  required Color color,
+  required List<double> dmTrend,
+  double offset = 0,
+  bool fixedLayoutHeight = false,
+  bool shiftForViewPoints = false,
+}) {
+  final bottomMargin = (shiftForViewPoints ? 19.25 : 4.25) + offset;
   final chart = LineChart(
     LineChartData(
       titlesData: const FlTitlesData(show: false),

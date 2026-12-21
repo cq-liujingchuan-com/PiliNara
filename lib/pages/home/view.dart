@@ -108,11 +108,6 @@ class _HomePageState extends CommonPageState<HomePage>
       children: [
         searchBar(),
         const SizedBox(width: 4),
-        IconButton(
-          tooltip: '竖屏模式',
-          onPressed: () => Get.toNamed('/verticalFeed'),
-          icon: const Icon(Icons.crop_portrait_rounded),
-        ),
         msgBadge(_mainController),
         const SizedBox(width: 8),
         userAvatar(colorScheme: _colorScheme, mainController: _mainController),

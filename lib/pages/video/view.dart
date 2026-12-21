@@ -1948,19 +1948,6 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
       shadows: shadows,
     ),
     itemBuilder: (BuildContext context) => <PopupMenuEntry>[
-      if (!videoDetailController.isFileSource && videoDetailController.isUgc)
-        PopupMenuItem(
-          onTap: () => Get.toNamed(
-            '/verticalFeed',
-            arguments: {
-              'bvid': videoDetailController.bvid,
-              'aid': videoDetailController.aid,
-              'cid': videoDetailController.cid.value,
-              'cover': videoDetailController.cover.value,
-            },
-          ),
-          child: const Text('竖屏模式'),
-        ),
       if (_canAdjustPageRatio)
         PopupMenuItem(
           onTap: _showPageRatio,
