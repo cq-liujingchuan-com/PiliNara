@@ -1,8 +1,8 @@
 import 'package:PiliPlus/models/model_rec_video_item.dart';
-import 'package:PiliPlus/models/model_video.dart';
+import 'package:PiliPlus/models_new/video/video_detail/data.dart';
 
 /// 竖屏流单条视频的轻量视图模型：
-/// 只保留渲染与播放所需字段，避免把推荐流原始 JSON 模型带进 UI 层。
+/// 只保留渲染与播放所需字段，避免把接口原始 JSON 模型带进 UI 层。
 class FeedVideo {
   FeedVideo({
     this.aid,
@@ -10,22 +10,29 @@ class FeedVideo {
     this.cid,
     this.cover,
     this.title,
-    this.owner,
-    this.stat,
+    this.upName,
+    this.upMid,
+    this.viewCount,
+    this.danmakuCount,
+    this.likeCount,
     this.duration = 0,
     this.isFollowed = false,
   });
 
-  final int? aid;
-  final String? bvid;
-  final String? cover;
-  final String? title;
-  final BaseOwner? owner;
-  final BaseStat? stat;
-  final int duration;
+  int? aid;
+  String? bvid;
+  String? cover;
+  String? title;
 
   /// 播放地址请求后才知道，取到后回填，避免重复请求 intro
   int? cid;
+
+  String? upName;
+  int? upMid;
+  int? viewCount;
+  int? danmakuCount;
+  int? likeCount;
+  int duration;
 
   bool isFollowed;
   bool liked = false;
@@ -34,10 +41,7 @@ class FeedVideo {
   /// 横屏是默认形态，不额外标记，只有竖屏才在 UI 上标出来。
   bool? isVertical;
 
-  String? get upName => owner?.name;
-  int? get upMid => owner?.mid;
-  int? get viewCount => stat?.view;
-  int? get danmakuCount => stat?.danmu;
+  String get shareUrl => 'https://www.bilibili.com/video/${bvid ?? ''}';
 
   static FeedVideo fromRcmd(BaseRcmdVideoItemModel item) => FeedVideo(
     aid: item.aid,
@@ -45,15 +49,36 @@ class FeedVideo {
     cid: item.cid,
     cover: item.cover,
     title: item.title,
-    owner: item.owner,
-    stat: item.stat,
+    upName: item.owner.name,
+    upMid: item.owner.mid,
+    viewCount: item.stat.view,
+    danmakuCount: item.stat.danmu,
+    likeCount: item.stat.like,
     duration: item.duration < 0 ? 0 : item.duration,
     isFollowed: item.isFollowed,
   );
 
-  /// 从既有视频页进入时的首条数据（args 由 VideoDetailPage 传入）
+  /// 常规视频页点「竖屏」时用已加载的详情直接构造首条：
+  /// 不再请求接口，播放器也不用重新初始化，进度接着原来的播。
+  static FeedVideo fromDetail(VideoDetailData detail, {int? cid}) => FeedVideo(
+    aid: detail.aid,
+    bvid: detail.bvid,
+    cid: cid ?? detail.cid,
+    cover: detail.pic,
+    title: detail.title,
+    upName: detail.owner?.name,
+    upMid: detail.owner?.mid,
+    viewCount: detail.stat?.view,
+    danmakuCount: detail.stat?.danmaku,
+    likeCount: detail.stat?.like,
+    duration: detail.duration ?? 0,
+  );
+
+  /// 进入竖屏流时带过来的首条：优先用调用方构造好的对象
   static FeedVideo? fromArgs(Object? args) {
     if (args is! Map) return null;
+    final seed = args['seed'];
+    if (seed is FeedVideo) return seed;
     final bvid = args['bvid'];
     if (bvid is! String || bvid.isEmpty) return null;
     return FeedVideo(
@@ -64,6 +89,4 @@ class FeedVideo {
       title: args['title'] is String ? args['title'] as String : null,
     );
   }
-
-  String get shareUrl => 'https://www.bilibili.com/video/${bvid ?? ''}';
 }

@@ -42,6 +42,13 @@ class VerticalFeedController extends GetxController {
   bool _closed = false;
   Future<void> Function()? _prevOnNeedsPlayerInit;
 
+  /// 从常规视频页「竖屏」按钮进来：播放器里正在播的就是首条视频，
+  /// 不重新取流、不换源，退出时也不接管/释放它。
+  bool _fromPlayer = false;
+
+  /// 进来后是否滑到过别的视频；滑过就得把播放器换回视频页自己那条
+  bool _switchedAway = false;
+
   FeedVideo? get currentVideo {
     final index = currentIndex.value;
     return index >= 0 && index < videos.length ? videos[index] : null;
@@ -51,18 +58,46 @@ class VerticalFeedController extends GetxController {
   void onInit() {
     super.onInit();
     _seedFromArgs();
-    _prevOnNeedsPlayerInit = plPlayerController.onNeedsPlayerInit;
-    plPlayerController.onNeedsPlayerInit = _onPlayerNeedsInit;
     // 竖屏流固定竖屏 + 沉浸式
     portraitUpMode();
     hideSystemBar();
-    loadMore(initial: true);
+    _prevOnNeedsPlayerInit = plPlayerController.onNeedsPlayerInit;
+    if (_fromPlayer) {
+      // 播放器里已经是这条视频：只接管画面，进度一个字节都不动。
+      // 视频页被覆盖时会自己暂停（didPushNext），这里按进入前的状态续上。
+      final args = Get.arguments;
+      final resume = args is Map && args['resume'] == true;
+      if (resume) {
+        Future<void>.delayed(const Duration(milliseconds: 80), () {
+          if (!_closed) unawaited(plPlayerController.play());
+        });
+      }
+      // 只补后续推荐用来继续下滑，当前这条不重新取流
+      unawaited(loadMore());
+      return;
+    }
+    plPlayerController.onNeedsPlayerInit = _onPlayerNeedsInit;
+    unawaited(loadMore(initial: true));
   }
 
   @override
   void onClose() {
     _closed = true;
     _playToken++;
+    if (_fromPlayer) {
+      // 播放器本来属于常规视频页：正常退出时什么都不动，
+      // 不暂停、不 dispose，进度和播放状态原样留在播放器里。
+      if (_switchedAway) {
+        // 下滑看过别的视频，把播放器换回视频页自己那条
+        unawaited(plPlayerController.pause());
+        final prev = _prevOnNeedsPlayerInit;
+        if (prev != null) unawaited(prev());
+      }
+      _restoreSystemUi();
+      pageController.dispose();
+      super.onClose();
+      return;
+    }
     unawaited(plPlayerController.pause());
     plPlayerController.onNeedsPlayerInit = _prevOnNeedsPlayerInit;
     final prev = _prevOnNeedsPlayerInit;
@@ -71,21 +106,26 @@ class VerticalFeedController extends GetxController {
       unawaited(prev());
     }
     PlPlayerController.updatePlayCount();
+    _restoreSystemUi();
+    pageController.dispose();
+    super.onClose();
+  }
+
+  void _restoreSystemUi() {
     showSystemBar();
     if (Pref.horizontalScreen) {
       fullMode();
     } else {
       portraitUpMode();
     }
-    pageController.dispose();
-    super.onClose();
   }
 
   void _seedFromArgs() {
-    final seed = FeedVideo.fromArgs(Get.arguments);
-    if (seed != null) {
-      videos.add(seed);
-    }
+    final args = Get.arguments;
+    final seed = FeedVideo.fromArgs(args);
+    if (seed == null) return;
+    videos.add(seed);
+    _fromPlayer = args is Map && args['fromPlayer'] == true;
   }
 
   Future<void> _onPlayerNeedsInit() async {
@@ -158,6 +198,11 @@ class VerticalFeedController extends GetxController {
   /// 播放指定页：补齐 cid -> 取播放地址 -> 交给播放器单例
   Future<void> play(int index) async {
     if (_closed || index < 0 || index >= videos.length) return;
+    if (_fromPlayer && !_switchedAway && index == 0) {
+      // 首条就是常规视频页正在播的那条，播放器不用重新初始化
+      return;
+    }
+    if (_fromPlayer) _switchedAway = true;
     final video = videos[index];
     final bvid = video.bvid;
     if (bvid == null) return;
@@ -310,6 +355,20 @@ class VerticalFeedController extends GetxController {
     end.value = false;
     listError.value = null;
     currentIndex.value = 0;
+    if (_fromPlayer && videos.isNotEmpty) {
+      // 视频页那条始终留在第 0 页，只把后面的推荐换一批
+      videos.removeRange(1, videos.length);
+      if (pageController.hasClients) {
+        pageController.jumpToPage(0);
+      }
+      if (_switchedAway) {
+        // 播放器现在是别的视频，换回视频页自己这条
+        unawaited(play(0));
+        _switchedAway = false;
+      }
+      unawaited(loadMore());
+      return;
+    }
     videos.clear();
     loadMore(initial: true);
   }

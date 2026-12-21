@@ -399,7 +399,7 @@ class _ActionRail extends StatelessWidget {
                   ? Icons.thumb_up_rounded
                   : Icons.thumb_up_outlined,
               color: video.liked ? const Color(0xFFFB7299) : Colors.white,
-              label: _formatCount(video.stat?.like),
+              label: _formatCount(video.likeCount),
               onTap: controller.onLike,
             ),
             _RailButton(
@@ -634,7 +634,7 @@ class _BottomInfo extends StatelessWidget {
                     const SizedBox(width: 10),
                     Flexible(
                       child: Text(
-                        '@${video.upName ?? ''}',
+                        video.upName == null ? '' : '@${video.upName}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(

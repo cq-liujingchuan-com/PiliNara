@@ -38,6 +38,7 @@ import 'package:PiliPlus/pages/video/introduction/pgc/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/controller.dart';
 import 'package:PiliPlus/pages/video/post_panel/popup_menu_text.dart';
 import 'package:PiliPlus/pages/video/post_panel/view.dart';
+import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
 import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/bottom_control_type.dart';
@@ -1012,6 +1013,18 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         },
       ),
 
+      /// 竖屏
+      BottomControlType.vertical => ComBtn(
+        width: widgetWidth,
+        tooltip: '竖屏',
+        icon: const Icon(
+          Icons.crop_portrait_rounded,
+          size: 24,
+          color: Colors.white,
+        ),
+        onTap: _enterVerticalFeed,
+      ),
+
       /// 全屏
       BottomControlType.fullscreen => ComBtn(
         width: widgetWidth,
@@ -1049,6 +1062,11 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       .subtitle,
       .speed,
       if (isNotFileSource && flag) .qa,
+      if (!plPlayerController.isFileSource &&
+          !isFullScreen &&
+          !plPlayerController.isDesktopPip &&
+          plPlayerController.cid != null)
+        .vertical,
       if (!plPlayerController.isDesktopPip) .fullscreen,
     ];
     if (plPlayerController.usesFullscreenLayout) {
@@ -1075,6 +1093,27 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   PlPlayerController get plPlayerController => widget.plPlayerController;
+
+  /// 用当前这条视频、当前进度进竖屏流：播放器不换源、进度不丢，
+  /// 退出竖屏后回到本页继续播。
+  void _enterVerticalFeed() {
+    final detail = introController.videoDetail.value;
+    final cidValue = videoDetailController.cid.value;
+    final seed = FeedVideo.fromDetail(
+      detail,
+      cid: plPlayerController.cid ?? (cidValue > 0 ? cidValue : null),
+    );
+    seed.bvid ??= videoDetailController.bvid;
+    if (seed.bvid == null || seed.bvid!.isEmpty) return;
+    Get.toNamed(
+      '/verticalFeed',
+      arguments: {
+        'seed': seed,
+        'fromPlayer': true,
+        'resume': plPlayerController.playerStatus.isPlaying,
+      },
+    );
+  }
 
   bool get isFullScreen => plPlayerController.isFullScreen.value;
 
