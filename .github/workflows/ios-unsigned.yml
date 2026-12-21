@@ -1,8 +1,8 @@
 name: iOS Unsigned
 
 # 仅用于个人自用的未签名 IPA 构建：推送到 main 即自动出包。
-# 复用上游的 ios.yml（含 patch.ps1 打 Flutter 补丁 + 版本注入），
-# 不复制构建步骤，避免上游更新后两套逻辑漂移。
+# 复用上游的 ios.yml（含 patch.ps1 打 Flutter 补丁 + 版本注入），不复制构建步骤，
+# 避免上游更新后两套逻辑漂移；只是把 runner 换成组织自托管的 Mac。
 on:
   push:
     branches: [main]
@@ -17,7 +17,11 @@ concurrency:
 jobs:
   ios:
     name: Release IOS
+    # 只允许仓库主人触发（含重跑），防止别人占用自托管 Mac。
+    if: github.triggering_actor == 'LiuJingChuan'
     uses: ./.github/workflows/ios.yml
     permissions: write-all
     with:
       tag: ""
+      # 组织级自托管 Mac runner（与 pixez-flutter 同一台，label: self-hosted-mac）
+      runs-on: self-hosted-mac
