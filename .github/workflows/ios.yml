@@ -19,6 +19,13 @@ jobs:
   build-macos-app:
     name: Release IOS
     runs-on: ${{ inputs.runs-on || 'macos-26' }}
+    env:
+      # 国内机器拉 GitHub 依赖（pub 的 git 依赖、PowerShell / Flutter 安装包）统一走镜像；
+      # GIT_CONFIG_* 只对本次 job 的子进程 git 生效，不会写到 runner 的全局配置里。
+      GITHUB_MIRROR: ${{ vars.GITHUB_MIRROR || 'https://ghfast.top' }}
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: url.https://ghfast.top/https://github.com/.insteadOf
+      GIT_CONFIG_VALUE_0: https://github.com/
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -51,7 +58,19 @@ jobs:
           DEST="$HOME/.local/pwsh-$VER"
           mkdir -p "$DEST"
           echo "未找到 pwsh，安装 PowerShell $VER ($ARCH) 到 $DEST"
-          curl -fsSL "https://github.com/PowerShell/PowerShell/releases/download/v$VER/powershell-$VER-$ARCH.tar.gz" | tar -xz -C "$DEST"
+          # 走镜像下载，镜像挂了再退回直连
+          URL="https://github.com/PowerShell/PowerShell/releases/download/v$VER/powershell-$VER-$ARCH.tar.gz"
+          for BASE in "${GITHUB_MIRROR:-https://ghfast.top}" ''; do
+            if [ -n "$BASE" ]; then
+              if curl -fsSL --retry 2 --connect-timeout 15 "$BASE/$URL" -o "$DEST/pwsh.tar.gz"; then
+                break
+              fi
+            elif curl -fsSL --retry 2 --connect-timeout 15 "$URL" -o "$DEST/pwsh.tar.gz"; then
+              break
+            fi
+          done
+          tar -xzf "$DEST/pwsh.tar.gz" -C "$DEST"
+          rm -f "$DEST/pwsh.tar.gz"
           chmod +x "$DEST/pwsh"
           echo "$DEST" >> "$GITHUB_PATH"
           "$DEST/pwsh" -v
