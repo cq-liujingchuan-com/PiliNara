@@ -159,6 +159,13 @@ class Request {
     final connectionManager = _enableHttp2
         ? ConnectionManager(
             idleTimeout: const Duration(seconds: 15),
+            // 必须同时声明 http/1.1：dio_http2_adapter 默认只alpn声明 h2，
+            // 严格实现 RFC 7301 的服务端（空降助手等仅提供 http/1.1 的第三方服务）
+            // 会在 TLS 握手阶段直接回 no_application_protocol，抛 HandshakeException，
+            // 此时 fallbackAdapter 根本没有机会接管，请求必然失败。
+            // 声明 h2+http/1.1 后，协商到 http/1.1 会抛 DioH2NotSupportedException，
+            // 由 Http2Adapter 自动降级到 fallbackAdapter。
+            supportedProtocols: const ['h2', 'http/1.1'],
             onClientCreate: enableSystemProxy
                 ? (_, config) => config
                     ..proxy = Uri(

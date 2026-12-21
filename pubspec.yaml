@@ -83,7 +83,7 @@ dependencies:
   cupertino_ui: ^1.0.0
   device_info_plus: ^13.1.0
   dio: ^5.9.1
-  dio_http2_adapter: ^2.7.1
+  dio_http2_adapter: ^2.9.0
   dlna_dart: ^0.1.2
   dynamic_color: ^2.1.0
   easy_debounce: ^2.0.3
