@@ -243,8 +243,9 @@ switch ($platform.ToLower()) {
 }
 
 try {
-    $MaterialUiDir = Get-ChildItem "$PubCacheDir/hosted/pub.dev" -Directory |
-        Where-Object { $_.Name -like "material_ui-*" } |
+    # hosted 下的一级目录是 pub 源主机名（pub.dev / pub.flutter-io.cn 等镜像都可能出现），
+    # 这里不写死主机名，避免用国内镜像时找不到包。
+    $MaterialUiDir = Get-ChildItem "$PubCacheDir/hosted/*/material_ui-*" -Directory -ErrorAction SilentlyContinue |
         Select-Object -Last 1
 
     if ($MaterialUiDir) {
@@ -255,8 +256,7 @@ try {
 
 flutter pub get
 
-$MaterialUiDir = Get-ChildItem "$PubCacheDir/hosted/pub.dev" -Directory |
-    Where-Object { $_.Name -like "material_ui-*" } |
+$MaterialUiDir = Get-ChildItem "$PubCacheDir/hosted/*/material_ui-*" -Directory -ErrorAction SilentlyContinue |
     Select-Object -Last 1
 
 if (-not $MaterialUiDir) {
@@ -300,7 +300,7 @@ switch ($platform.ToLower()) {
     default {}
 }
 
-$CupertinoUiDir = Get-ChildItem "$PubCacheDir/hosted/pub.dev" -Directory |
+$CupertinoUiDir = Get-ChildItem "$PubCacheDir/hosted/*/cupertino_ui-*" -Directory -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -like "cupertino_ui-*" } |
     Select-Object -Last 1
 
