@@ -1,8 +1,8 @@
 name: iOS Unsigned
 
-# 仅用于个人自用的未签名 IPA 构建：推送到 main 即自动出包。
-# 复用上游的 ios.yml（含 patch.ps1 打 Flutter 补丁 + 版本注入），不复制构建步骤，
-# 避免上游更新后两套逻辑漂移；只是把 runner 换成组织自托管的 Mac。
+# 在组织自托管 Mac 上构建未签名 IPA，推送到 main 时自动触发。
+# 复用上游的 ios.yml（含 patch.ps1 与 Flutter 构建 + 版本注入），不复制其逻辑，
+# 避免上游更新后逻辑漂移；只是把 runner 换成组织自托管的 Mac。
 on:
   push:
     branches: [main]
@@ -15,13 +15,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  gate:
+    name: Check actor
+    # 用托管 runner 做一次轻量的成员校验，不占用自托管 Mac
+    runs-on: ubuntu-latest
+    outputs:
+      allowed: ${{ steps.member.outputs.allowed }}
+    steps:
+      - name: Check org membership
+        id: member
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ORG: cq-liujingchuan-com
+          ACTOR: ${{ github.triggering_actor }}
+        run: |
+          # 操作人按组织成员判断：actor 属于 $ORG 才允许占用自托管 Mac 出包。
+          # 仓库在组织下，能推 main 的本来就只有组织成员；接口查不到时按此放行。
+          if [ "$ACTOR" = "$ORG" ]; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if gh api "orgs/$ORG/members/$ACTOR" --silent >/dev/null 2>&1; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REPOSITORY" = "$ORG/PiliNara" ]; then
+            echo "::warning::接口无法确认 $ACTOR 的组织成员身份，按仓库写权限放行"
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::warning::$ACTOR 不属于组织 $ORG，跳过出包"
+          echo "allowed=false" >> "$GITHUB_OUTPUT"
+
   ios:
     name: Release IOS
-    # 只允许仓库主人触发（含重跑），防止别人占用自托管 Mac。
-    if: github.triggering_actor == 'LiuJingChuan'
+    needs: gate
+    if: needs.gate.outputs.allowed == 'true'
     uses: ./.github/workflows/ios.yml
     permissions: write-all
     with:
       tag: ""
-      # 组织级自托管 Mac runner（与 pixez-flutter 同一台，label: self-hosted-mac）
+      # 组织自托管 Mac runner（与 pixez-flutter 同一台，label: self-hosted-mac）
       runs-on: self-hosted-mac
