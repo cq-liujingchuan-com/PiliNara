@@ -30,6 +30,10 @@ class FeedVideo {
   bool isFollowed;
   bool liked = false;
 
+  /// 拿到播放地址后才能确定：高大于宽即竖屏视频。
+  /// 横屏是默认形态，不额外标记，只有竖屏才在 UI 上标出来。
+  bool? isVertical;
+
   String? get upName => owner?.name;
   int? get upMid => owner?.mid;
   int? get viewCount => stat?.view;

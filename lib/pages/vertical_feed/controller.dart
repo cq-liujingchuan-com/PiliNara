@@ -95,40 +95,61 @@ class VerticalFeedController extends GetxController {
   }
 
   Future<void> loadMore({bool initial = false}) async {
-    if (loading.value && !initial) return;
+    if (_closed) return;
+    if (loading.value) return;
     if (end.value) return;
     loading.value = true;
-    final res = await VideoHttp.rcmdVideoList(ps: 10, freshIdx: _page);
-    if (_closed) return;
-    _page++;
-    switch (res) {
-      case Success(:final response):
-        final seen = <String>{
-          for (final item in videos)
-            if (item.bvid != null) item.bvid!,
-        };
-        final added = <FeedVideo>[];
-        for (final item in response) {
-          final bvid = item.bvid;
-          // 只保留普通投稿；番剧/直播/专栏等卡片竖屏流不播
-          if (bvid == null || seen.contains(bvid)) continue;
-          final goto = item.goto;
-          if (goto != null && goto != 'av') continue;
-          seen.add(bvid);
-          added.add(FeedVideo.fromRcmd(item));
+    var attempts = 0;
+    String? lastError;
+    try {
+      // 一页推荐里番剧/直播/拉黑/重复都会被过滤掉，只请求一次很容易只剩 1 条，
+      // 那样上下滑看起来完全没反应。这里凑够能滑动的量再交出去，最多连翻 3 页。
+      while (!_closed && !end.value && attempts < 3 && videos.length < 4) {
+        attempts++;
+        final res = await VideoHttp.rcmdVideoList(ps: 10, freshIdx: _page);
+        if (_closed) return;
+        _page++;
+        switch (res) {
+          case Success(:final response):
+            final seen = <String>{
+              for (final item in videos)
+                if (item.bvid != null) item.bvid!,
+            };
+            var added = 0;
+            for (final item in response) {
+              final bvid = item.bvid;
+              // 只保留普通投稿；番剧/直播/专栏等卡片竖屏流不播
+              if (bvid == null || seen.contains(bvid)) continue;
+              final goto = item.goto;
+              if (goto != null && goto != 'av') continue;
+              seen.add(bvid);
+              videos.add(FeedVideo.fromRcmd(item));
+              added++;
+            }
+            listError.value = null;
+            lastError = null;
+            if (added == 0) {
+              // 整页都被过滤光了，再往后翻也是白翻
+              end.value = true;
+            }
+          case Error(:final errMsg):
+            lastError = errMsg ?? '推荐流加载失败';
+          default:
+            lastError ??= '推荐流加载失败';
         }
-        videos.addAll(added);
-        listError.value = null;
-      case Error(:final errMsg):
-        if (videos.isEmpty) {
-          listError.value = errMsg ?? '推荐流加载失败';
-        } else {
-          SmartDialog.showToast(errMsg ?? '加载更多失败');
-        }
-      default:
-        break;
+        if (lastError != null) break;
+      }
+    } finally {
+      loading.value = false;
     }
-    loading.value = false;
+    if (_closed) return;
+    if (lastError != null) {
+      if (videos.isEmpty) {
+        listError.value = lastError;
+      } else {
+        SmartDialog.showToast(lastError);
+      }
+    }
     if (initial && videos.isNotEmpty) {
       await play(currentIndex.value);
     }
@@ -232,6 +253,7 @@ class VerticalFeedController extends GetxController {
       audioUrl = VideoUtils.getCdnUrl(audio.playUrls, isAudio: true);
     }
     if (token != _playToken || _closed) return;
+    video.isVertical = (target.height ?? 0) > (target.width ?? 0);
     await plPlayerController.setDataSource(
       NetworkSource(
         videoSource: VideoUtils.getCdnUrl(target.playUrls),
@@ -260,6 +282,27 @@ class VerticalFeedController extends GetxController {
     if (index >= videos.length - 3 && !end.value) {
       unawaited(loadMore());
     }
+  }
+
+  /// 当前 PageView 停在第几页（拖动中取整）；拿不到就退回 currentIndex
+  int get pageOfPageView {
+    if (!pageController.hasClients) return currentIndex.value;
+    final page = pageController.page;
+    return page == null ? currentIndex.value : page.round();
+  }
+
+  /// 兜底翻页：竖向手势没被 PageView 接收到时，由页面自己翻一页
+  void flingPage(int delta) {
+    if (!pageController.hasClients) return;
+    final target = pageOfPageView + delta;
+    if (target < 0 || target >= videos.length) return;
+    unawaited(
+      pageController.animateToPage(
+        target,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      ),
+    );
   }
 
   void onRefresh() {

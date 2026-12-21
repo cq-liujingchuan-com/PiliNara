@@ -20,6 +20,10 @@ class VerticalFeedPage extends StatefulWidget {
 class _VerticalFeedPageState extends State<VerticalFeedPage> {
   late final VerticalFeedController controller;
 
+  /// 兜底翻页用的按下点：PageView 没吃到竖滑手势时，由页面自己翻页
+  Offset? _downPosition;
+  int _downPage = 0;
+
   @override
   void initState() {
     super.initState();
@@ -32,6 +36,23 @@ class _VerticalFeedPageState extends State<VerticalFeedPage> {
       Get.delete<VerticalFeedController>();
     }
     super.dispose();
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    _downPosition = event.position;
+    _downPage = controller.pageOfPageView;
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    final down = _downPosition;
+    _downPosition = null;
+    if (down == null) return;
+    final delta = event.position - down;
+    // 只认明确的竖向滑动，避免和单击/双击、进度条拖动打架
+    if (delta.dy.abs() < 48 || delta.dy.abs() < delta.dx.abs() * 1.5) return;
+    // PageView 自己已经翻过页了就不再插手
+    if (controller.pageOfPageView != _downPage) return;
+    controller.flingPage(delta.dy < 0 ? 1 : -1);
   }
 
   @override
@@ -52,17 +73,22 @@ class _VerticalFeedPageState extends State<VerticalFeedPage> {
         }
         return Stack(
           children: [
-            PageView.builder(
-              controller: controller.pageController,
-              scrollDirection: Axis.vertical,
-              onPageChanged: controller.onPageChanged,
-              itemCount: controller.videos.length,
-              itemBuilder: (context, index) => _FeedItemPage(
-                controller: controller,
-                index: index,
+            Listener(
+              onPointerDown: _onPointerDown,
+              onPointerUp: _onPointerUp,
+              child: PageView.builder(
+                controller: controller.pageController,
+                scrollDirection: Axis.vertical,
+                onPageChanged: controller.onPageChanged,
+                itemCount: controller.videos.length,
+                itemBuilder: (context, index) => _FeedItemPage(
+                  controller: controller,
+                  index: index,
+                ),
               ),
             ),
             _TopBar(controller: controller),
+            if (controller.videos.length < 2) const _ShortListHint(),
           ],
         );
       }),
@@ -118,6 +144,33 @@ class _TopBar extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ShortListHint extends StatelessWidget {
+  const _ShortListHint();
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      left: 16,
+      right: 16,
+      top: 64,
+      child: IgnorePointer(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: Colors.black54,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: const Text(
+            '推荐流只拿到 1 条视频，暂时没得翻 · 点右上角「换一批」',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white70, fontSize: 12),
           ),
         ),
       ),
@@ -509,6 +562,36 @@ class _BottomInfo extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (video.isVertical == true) ...[
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: Colors.white54, width: 0.8),
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                        child: const Text(
+                          '竖屏',
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: Colors.white70,
+                            height: 1.2,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      const Text(
+                        '上下滑动切换',
+                        style: TextStyle(fontSize: 10, color: Colors.white38),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                ],
                 Text(
                   video.title ?? '',
                   maxLines: 2,
