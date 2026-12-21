@@ -34,6 +34,9 @@ class VerticalFeedController extends GetxController {
   final RxnString listError = RxnString();
   final RxnString itemError = RxnString();
 
+  /// 当前页正在换源（滑到新视频到播放器就绪之间），给 UI 一个加载态
+  final RxBool switching = RxBool(false);
+
   /// 当前视频的高能进度条数据：与常规视频页同一套弹幕密度算法
   final RxList<double> dmTrend = <double>[].obs;
   int _dmTrendToken = 0;
@@ -214,9 +217,12 @@ class VerticalFeedController extends GetxController {
     if (video.upAvatar == null) unawaited(_loadUpAvatar(video));
     final token = ++_playToken;
     itemError.value = null;
+    switching.value = true;
     try {
       var cid = video.cid;
-      if (cid == null) {
+      // 推荐流卡片带的 cid 不一定是真实分P（可能是 0 或只剩预览值），
+      // 只认 > 0 的，否则一定要拿详情确认，不然取流必然失败。
+      if (cid == null || cid <= 0) {
         final intro = await VideoHttp.videoIntro(bvid: bvid);
         if (token != _playToken || _closed) return;
         switch (intro) {
@@ -228,6 +234,9 @@ class VerticalFeedController extends GetxController {
             video.cid = cid;
             video.upAvatar = response.owner?.face ?? video.upAvatar;
             video.upMid ??= response.owner?.mid;
+            if (video.duration <= 0) {
+              video.duration = response.duration ?? 0;
+            }
           case Error(:final errMsg):
             itemError.value = errMsg ?? '视频信息获取失败';
             return;
@@ -235,8 +244,8 @@ class VerticalFeedController extends GetxController {
             return;
         }
       }
-      if (cid == null) {
-        itemError.value = '视频资源不存在';
+      if (cid == null || cid <= 0) {
+        itemError.value = '视频信息不完整，无法播放';
         return;
       }
       final res = await VideoHttp.videoUrl(
@@ -259,6 +268,8 @@ class VerticalFeedController extends GetxController {
       if (token == _playToken && !_closed) {
         itemError.value = e.toString();
       }
+    } finally {
+      if (token == _playToken) switching.value = false;
     }
   }
 
@@ -307,6 +318,9 @@ class VerticalFeedController extends GetxController {
     }
     if (token != _playToken || _closed) return;
     video.isVertical = (target.height ?? 0) > (target.width ?? 0);
+    if (data.timeLength != null && data.timeLength! > 0) {
+      video.duration = (data.timeLength! / 1000).round();
+    }
     await plPlayerController.setDataSource(
       NetworkSource(
         videoSource: VideoUtils.getCdnUrl(target.playUrls),
@@ -346,24 +360,56 @@ class VerticalFeedController extends GetxController {
     } catch (_) {}
   }
 
-  /// 高能进度条：复用 [DanmakuDensityTrend]，与视频页同一条曲线算法
+  /// 高能进度条：和视频页完全同一套数据来源（官方 bvc 优先，再退回弹幕密度）
   Future<void> _loadDmTrend(FeedVideo video, int durationMs) async {
     final token = ++_dmTrendToken;
     dmTrend.clear();
     final cid = video.cid;
-    if (_closed || cid == null) return;
-    if (!plPlayerController.dmChartSource.enableLocalDensity) return;
+    if (_closed || cid == null || cid <= 0) return;
+    final source = plPlayerController.dmChartSource;
+    if (!source.isEnabled) return;
     final ms = durationMs > 0 ? durationMs : video.duration * 1000;
-    if (ms <= 0) return;
     try {
+      if (source.enableOfficial) {
+        final official = await DanmakuDensityTrend.buildOfficial(
+          aid: video.aid,
+          bvid: video.bvid,
+          cid: cid,
+        );
+        if (token != _dmTrendToken || _closed) return;
+        if (official != null && official.isNotEmpty) {
+          dmTrend.value = official;
+          return;
+        }
+      }
+      if (!source.enableLocalDensity || ms <= 0) return;
       final trend = await DanmakuDensityTrend.build(
         cid: cid,
         durationMs: ms,
         shouldCancel: () => token != _dmTrendToken || _closed,
       );
-      if (token != _dmTrendToken || _closed || trend == null) return;
+      if (token != _dmTrendToken || _closed) return;
+      if (trend == null || trend.isEmpty) return;
       dmTrend.value = trend;
     } catch (_) {}
+  }
+
+  /// 当前页取流失败时手动重试
+  void retry() {
+    itemError.value = null;
+    unawaited(play(currentIndex.value));
+  }
+
+  /// 播放器里现在是不是这一页的视频：不是就先显示封面、
+  /// 别让上一条的画面留在新的一页上冒充
+  bool isPlayerOnVideo(int index) {
+    if (index < 0 || index >= videos.length) return false;
+    if (_fromPlayer && !_switchedAway && index == 0) return true;
+    final video = videos[index];
+    final bvid = video.bvid;
+    final cid = video.cid;
+    if (bvid == null || cid == null || cid <= 0) return false;
+    return plPlayerController.isCurrentVideoSource(bvid: bvid, cid: cid);
   }
 
   void onPageChanged(int index) {

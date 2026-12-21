@@ -4,8 +4,12 @@ import 'dart:typed_data' show Uint8List;
 
 import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart';
 import 'package:PiliPlus/grpc/dm.dart';
+import 'package:PiliPlus/http/browser_ua.dart';
+import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/models_new/video/video_pbp/data.dart';
 import 'package:characters/characters.dart';
+import 'package:dio/dio.dart' show Options;
 import 'package:flutter/foundation.dart' show kDebugMode, debugPrint, compute;
 
 abstract final class DanmakuDensityTrend {
@@ -52,6 +56,48 @@ abstract final class DanmakuDensityTrend {
     durationMs: data.durationMs,
     elems: DmSegMobileReply.fromBuffer(data.bytes).elems,
   );
+
+  /// B 站官方高能进度条数据（bvc pbp/data）；拿不到时返回 null，
+  /// 调用方可以再退回本地弹幕密度。
+  static Future<List<double>?> buildOfficial({
+    required int? aid,
+    required String? bvid,
+    required int cid,
+  }) async {
+    if (cid <= 0 || bvid == null || bvid.isEmpty) return null;
+    try {
+      final res = await Request().get(
+        'https://bvc.bilivideo.com/pbp/data',
+        queryParameters: {
+          'aid': aid,
+          'bvid': bvid,
+          'cid': cid,
+          'r': 'loader',
+        },
+        options: Options(
+          headers: {
+            'user-agent': BrowserUa.pc,
+            'origin': 'https://www.bilibili.com',
+            'referer': 'https://www.bilibili.com/video/$bvid',
+          },
+        ),
+      );
+      dynamic json;
+      try {
+        json = (res.data['modules'] as List).first['params']['data'];
+      } catch (_) {
+        json = res.data;
+      }
+      final data = PbpData.fromJson(json);
+      if ((data.stepSec ?? 0) != 0 &&
+          data.events?.eDefault?.isNotEmpty == true) {
+        return data.events!.eDefault!;
+      }
+    } catch (e) {
+      if (kDebugMode) debugPrint('DanmakuDensityTrend official: $e');
+    }
+    return null;
+  }
 
   /// 拉取指定分P(cid)的全部分段弹幕，失败或取消返回 null。
   ///

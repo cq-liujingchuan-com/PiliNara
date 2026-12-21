@@ -50,7 +50,8 @@ class FeedVideo {
   static FeedVideo fromRcmd(BaseRcmdVideoItemModel item) => FeedVideo(
     aid: item.aid,
     bvid: item.bvid,
-    cid: item.cid,
+    // 推荐流的 cid 不可靠（可能是 0），只认真正大于 0 的
+    cid: (item.cid ?? 0) > 0 ? item.cid : null,
     cover: item.cover,
     title: item.title,
     upName: item.owner.name,
@@ -67,7 +68,7 @@ class FeedVideo {
   static FeedVideo fromDetail(VideoDetailData detail, {int? cid}) => FeedVideo(
     aid: detail.aid,
     bvid: detail.bvid,
-    cid: cid ?? detail.cid,
+    cid: ((cid ?? detail.cid) ?? 0) > 0 ? (cid ?? detail.cid) : null,
     cover: detail.pic,
     title: detail.title,
     upName: detail.owner?.name,

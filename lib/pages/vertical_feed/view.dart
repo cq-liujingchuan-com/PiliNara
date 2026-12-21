@@ -1,11 +1,14 @@
 import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
 import 'package:PiliPlus/pages/danmaku/view.dart';
+import 'package:PiliPlus/pages/main_reply/view.dart';
 import 'package:PiliPlus/pages/vertical_feed/controller.dart';
 import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
+import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/player_progress_bar.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -209,7 +212,8 @@ class _FeedItemPage extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             _cover(video),
-            if (active) _playerLayer(),
+            // 播放器还没切到这条视频时先留封面，别让上一条的画面顶着
+            if (active && controller.isPlayerOnVideo(index)) _playerLayer(),
             const _Scrim(),
             if (active) _danmakuLayer(context, video),
             if (active) _bufferingIndicator(),
@@ -274,7 +278,8 @@ class _FeedItemPage extends StatelessWidget {
 
   Widget _bufferingIndicator() {
     return Obx(() {
-      if (!controller.plPlayerController.isBuffering.value) {
+      if (!controller.plPlayerController.isBuffering.value &&
+          !controller.switching.value) {
         return const SizedBox.shrink();
       }
       return const Center(
@@ -319,21 +324,24 @@ class _FeedItemPage extends StatelessWidget {
   Widget _errorOverlay() {
     return Obx(() {
       final message = controller.itemError.value;
-      if (message == null) return const SizedBox.shrink();
-      return IgnorePointer(
-        child: Align(
-          alignment: Alignment.center,
+      if (message == null || message.isEmpty) return const SizedBox.shrink();
+      // 只是一条可点的提示，不再盖一块黑底方框糊住画面
+      return Align(
+        alignment: const Alignment(0, 0.62),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: controller.retry,
           child: Container(
-            margin: const EdgeInsets.symmetric(horizontal: 40),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            margin: const EdgeInsets.symmetric(horizontal: 44),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.black54,
-              borderRadius: BorderRadius.circular(8),
+              color: Colors.black45,
+              borderRadius: BorderRadius.circular(20),
             ),
             child: Text(
-              message,
+              '$message · 点击重试',
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white70, fontSize: 13),
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
             ),
           ),
         ),
@@ -398,12 +406,12 @@ class _Scrim extends StatelessWidget {
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: [
-              Colors.black38,
+              Colors.black12,
               Colors.transparent,
               Colors.transparent,
-              Colors.black87,
+              Colors.black54,
             ],
-            stops: [0, 0.22, 0.55, 1],
+            stops: [0, 0.16, 0.6, 1],
           ),
         ),
       ),
@@ -460,9 +468,37 @@ class _ActionRail extends StatelessWidget {
             _RailButton(
               icon: Icons.mode_comment_outlined,
               label: _formatCount(video.danmakuCount),
-              onTap: controller.openVideoPage,
+              onTap: () => _openReply(context, video),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// 就地看评论：半屏抽屉直接复用视频页那套评论列表，
+  /// 页面不跳走、播放不停，滑走关掉就回到画面。
+  void _openReply(BuildContext context, FeedVideo video) {
+    final aid = video.aid;
+    if (aid == null || aid <= 0) {
+      SmartDialog.showToast('视频信息尚未就绪');
+      return;
+    }
+    final sheetHeight = MediaQuery.sizeOf(context).height * 0.72;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black26,
+      builder: (sheetContext) => SizedBox(
+        height: sheetHeight,
+        child: ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
+          child: MainReplyPage(
+            oid: aid,
+            replyType: VideoType.ugc.replyType,
+          ),
         ),
       ),
     );
@@ -730,8 +766,8 @@ class _FeedProgressBar extends StatelessWidget {
               controller: player,
               dmTrend: controller.dmTrend,
               interactive: true,
-              barHeight: 3,
-              thumbRadius: 3,
+              barHeight: 4,
+              thumbRadius: 5,
               color: const Color(0xFFFB7299),
             ),
           ),

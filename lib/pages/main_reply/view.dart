@@ -23,7 +23,11 @@ import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
 class MainReplyPage extends StatefulWidget {
-  const MainReplyPage({super.key});
+  const MainReplyPage({super.key, this.oid, this.replyType});
+
+  /// 直接指定评论目标（竖屏流的底部抽屉这样用），为空时读路由参数
+  final int? oid;
+  final int? replyType;
 
   @override
   State<MainReplyPage> createState() => _MainReplyPageState();
@@ -51,11 +55,26 @@ class _MainReplyPageState extends State<MainReplyPage>
         FabMixin,
         ReplyFooterMixin<MainReplyPage, MainListReply> {
   @override
-  final MainReplyController controller = Get.put(
-    MainReplyController(),
-    tag: Utils.generateRandomString(8),
-  );
+  late final MainReplyController controller;
 
+  final String _tag = Utils.generateRandomString(8);
+
+  @override
+  void initState() {
+    super.initState();
+    controller = Get.put(
+      MainReplyController(oid: widget.oid, replyType: widget.replyType),
+      tag: _tag,
+    );
+  }
+
+  @override
+  void dispose() {
+    if (Get.isRegistered<MainReplyController>(tag: _tag)) {
+      Get.delete<MainReplyController>(tag: _tag);
+    }
+    super.dispose();
+  }
   @override
   late ColorScheme colorScheme;
 
