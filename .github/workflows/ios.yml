@@ -177,7 +177,7 @@ jobs:
         run: |
           set -eo pipefail
           ok=0
-          for i in 1 2 3; do
+          for i in 1 2; do
             echo "== 第 $i 次尝试 flutter build ios =="
             if flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub; then
               ok=1
@@ -187,7 +187,17 @@ jobs:
             sleep 15
           done
           if [ "$ok" != 1 ]; then
-            echo '::error::flutter build ios 连续 3 次失败'
+            # 非 verbose 时 flutter 只用 xcresult 猜错误，常见情况是猜成“没配 Development Team”，
+            # 真正的 xcodebuild 错误看不到。失败后再跑一次 verbose，把错误行与日志尾部打出来。
+            echo "::warning::开始 verbose 诊断构建（只为取日志）"
+            flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub -v > build_verbose.log 2>&1 || true
+            echo '::group::verbose 日志错误行'
+            grep -n -i -E "error:|BUILD FAILED|fatal error|CodeSign|unsupported|not found" build_verbose.log | tail -80 || true
+            echo '::endgroup::'
+            echo '::group::verbose 日志尾部'
+            tail -n 120 build_verbose.log || true
+            echo '::endgroup::'
+            echo '::error::flutter build ios 失败（含 verbose 诊断）'
             exit 1
           fi
           ln -sf ./build/ios/iphoneos Payload
