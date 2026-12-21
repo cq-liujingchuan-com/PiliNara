@@ -143,6 +143,9 @@ jobs:
             rm -f "$HOME/$ZIP"
           fi
           echo "FLUTTER_STORAGE_BASE_URL=$FLUTTER_MIRROR" >> "$GITHUB_ENV"
+          # lib/scripts/patch.ps1 会 Set-Location $env:FLUTTER_ROOT 再给 SDK 打补丁，
+          # 这个变量原本由 subosito/flutter-action 提供，换成手动安装后要自己给。
+          echo "FLUTTER_ROOT=$SDK_ROOT/flutter" >> "$GITHUB_ENV"
           echo "$SDK_ROOT/flutter/bin" >> "$GITHUB_PATH"
           git config --global --add safe.directory "$SDK_ROOT/flutter" || true
           "$SDK_ROOT/flutter/bin/flutter" --version
