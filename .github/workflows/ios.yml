@@ -19,18 +19,58 @@ jobs:
   build-macos-app:
     name: Release IOS
     runs-on: ${{ inputs.runs-on || 'macos-26' }}
-    env:
-      # 国内机器拉 GitHub 依赖（pub 的 git 依赖、PowerShell / Flutter 安装包）统一走镜像；
-      # GIT_CONFIG_* 只对本次 job 的子进程 git 生效，不会写到 runner 的全局配置里。
-      GITHUB_MIRROR: ${{ vars.GITHUB_MIRROR || 'https://ghfast.top' }}
-      GIT_CONFIG_COUNT: '1'
-      GIT_CONFIG_KEY_0: url.https://ghfast.top/https://github.com/.insteadOf
-      GIT_CONFIG_VALUE_0: https://github.com/
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Probe mirrors
+        shell: bash
+        run: |
+          # 自托管 Mac 在国内，GitHub / Google 存储的可达性时好时坏；先探测再决定走镜像还是直连，
+          # 探测结果写进 GITHUB_ENV 供后续步骤使用（写不进去也不会影响 checkout 已完成的提交）。
+          set -uo pipefail
+          probe() {
+            curl -fsS -o /dev/null --connect-timeout 5 --max-time 10 "$1"
+          }
+          proxy=''
+          for host in "${GITHUB_MIRROR:-https://ghfast.top}" \
+            https://gh-proxy.com https://ghproxy.net https://github.moeyy.xyz; do
+            if probe "$host/https://raw.githubusercontent.com/PowerShell/PowerShell/master/README.md"; then
+              proxy="$host"
+              break
+            fi
+          done
+          if [ -n "$proxy" ]; then
+            echo "启用 GitHub 镜像：$proxy"
+            {
+              echo "GH_PROXY=$proxy"
+              echo 'GIT_CONFIG_COUNT=1'
+              echo "GIT_CONFIG_KEY_0=url.$proxy/https://github.com/.insteadOf"
+              echo 'GIT_CONFIG_VALUE_0=https://github.com/'
+            } >> "$GITHUB_ENV"
+          else
+            echo '::warning::没有可用的 GitHub 镜像，pub 的 git 依赖与安装包走直连'
+            echo 'GH_PROXY=' >> "$GITHUB_ENV"
+          fi
+          flutter_mirror=''
+          for host in "${FLUTTER_STORAGE_BASE_URL:-https://storage.flutter-io.cn}" https://storage.googleapis.com; do
+            if probe "$host/flutter_infra_release/releases/releases_macos.json"; then
+              flutter_mirror="$host"
+              break
+            fi
+          done
+          if [ -z "$flutter_mirror" ]; then
+            echo '::error::Flutter SDK 存储既不可达（镜像与官方均失败）'
+            exit 1
+          fi
+          echo "Flutter 下载源：$flutter_mirror"
+          {
+            echo "FLUTTER_MIRROR=$flutter_mirror"
+            echo "FLUTTER_STORAGE_BASE_URL=$flutter_mirror"
+            echo 'PUB_HOSTED_URL=https://pub.flutter-io.cn'
+          } >> "$GITHUB_ENV"
 
       - name: Ensure PowerShell
         shell: bash
@@ -60,7 +100,7 @@ jobs:
           echo "未找到 pwsh，安装 PowerShell $VER ($ARCH) 到 $DEST"
           # 走镜像下载，镜像挂了再退回直连
           URL="https://github.com/PowerShell/PowerShell/releases/download/v$VER/powershell-$VER-$ARCH.tar.gz"
-          for BASE in "${GITHUB_MIRROR:-https://ghfast.top}" ''; do
+          for BASE in "${GH_PROXY:-}" ''; do
             if [ -n "$BASE" ]; then
               if curl -fsSL --retry 2 --connect-timeout 15 "$BASE/$URL" -o "$DEST/pwsh.tar.gz"; then
                 break
@@ -77,13 +117,6 @@ jobs:
 
       - name: Setup flutter
         shell: bash
-        env:
-          # 国内自托管 Mac 直连 Google 存储不稳定，默认走 Flutter 官方中国镜像；
-          # 该镜像同时代理 SDK 与 engine artifacts，pub 也走镜像。
-          FLUTTER_MIRROR: ${{ vars.FLUTTER_MIRROR || 'https://storage.flutter-io.cn' }}
-          # flutter 自己的 artifact 下载也认这个变量
-          FLUTTER_STORAGE_BASE_URL: ${{ vars.FLUTTER_MIRROR || 'https://storage.flutter-io.cn' }}
-          PUB_HOSTED_URL: https://pub.flutter-io.cn
         run: |
           # 不再用 subosito/flutter-action：它在自托管 Mac 上依赖 yq，而自托管机器
           # 不保证有 yq/brew，会以 "yq not found" 直接失败。这里按 pubspec.yaml
