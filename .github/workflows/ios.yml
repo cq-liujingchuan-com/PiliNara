@@ -133,6 +133,12 @@ jobs:
           esac
           ZIP="flutter_macos${ARCH_SUFFIX}_${VERSION}-stable.zip"
           SDK_ROOT="$HOME/flutter-sdk/$VERSION"
+          # 自托管 runner 的 SDK 目录会跨运行复用，而 patch.ps1 每次都会给 SDK 打补丁；
+          # 复用前必须把 SDK 复位到干净的 tag 状态，否则第二次运行会因补丁已存在而失败。
+          if [ -d "$SDK_ROOT/flutter/.git" ]; then
+            git -C "$SDK_ROOT/flutter" reset -q --hard
+            git -C "$SDK_ROOT/flutter" clean -qfd
+          fi
           if [ ! -x "$SDK_ROOT/flutter/bin/flutter" ]; then
             mkdir -p "$HOME/flutter-sdk" "$SDK_ROOT"
             echo "下载 $FLUTTER_MIRROR/flutter_infra_release/releases/stable/macos/$ZIP"
