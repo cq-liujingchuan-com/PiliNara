@@ -1,0 +1,716 @@
+import 'dart:async';
+
+import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
+import 'package:PiliPlus/pages/danmaku/view.dart';
+import 'package:PiliPlus/pages/vertical_feed/controller.dart';
+import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
+import 'package:PiliPlus/utils/feed_back.dart';
+import 'package:get/get.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+/// 竖屏模式：全屏竖屏推荐流，上下滑动切换视频，和 B 站首页竖屏一样。
+class VerticalFeedPage extends StatefulWidget {
+  const VerticalFeedPage({super.key});
+
+  @override
+  State<VerticalFeedPage> createState() => _VerticalFeedPageState();
+}
+
+class _VerticalFeedPageState extends State<VerticalFeedPage> {
+  late final VerticalFeedController controller;
+
+  @override
+  void initState() {
+    super.initState();
+    controller = Get.put(VerticalFeedController());
+  }
+
+  @override
+  void dispose() {
+    if (Get.isRegistered<VerticalFeedController>()) {
+      Get.delete<VerticalFeedController>();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Obx(() {
+        if (controller.videos.isEmpty) {
+          if (controller.loading.value) {
+            return const Center(
+              child: CircularProgressIndicator(color: Colors.white70),
+            );
+          }
+          return _ListViewPlaceholder(
+            onRetry: controller.onRefresh,
+            message: controller.listError.value ?? '暂无推荐内容',
+          );
+        }
+        return Stack(
+          children: [
+            PageView.builder(
+              controller: controller.pageController,
+              scrollDirection: Axis.vertical,
+              onPageChanged: controller.onPageChanged,
+              itemCount: controller.videos.length,
+              itemBuilder: (context, index) => _FeedItemPage(
+                controller: controller,
+                index: index,
+              ),
+            ),
+            _TopBar(controller: controller),
+          ],
+        );
+      }),
+    );
+  }
+}
+
+class _TopBar extends StatelessWidget {
+  const _TopBar({required this.controller});
+
+  final VerticalFeedController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      left: 0,
+      right: 0,
+      top: 0,
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: 44,
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: '返回',
+                onPressed: Get.back,
+                icon: const Icon(
+                  Icons.arrow_back_ios_new_rounded,
+                  color: Colors.white,
+                  size: 22,
+                ),
+              ),
+              const Expanded(
+                child: Text(
+                  '竖屏模式',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                    shadows: [Shadow(blurRadius: 4, color: Colors.black54)],
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '换一批',
+                onPressed: controller.onRefresh,
+                icon: const Icon(
+                  Icons.refresh_rounded,
+                  color: Colors.white,
+                  size: 22,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FeedItemPage extends StatelessWidget {
+  const _FeedItemPage({required this.controller, required this.index});
+
+  final VerticalFeedController controller;
+  final int index;
+
+  @override
+  Widget build(BuildContext context) {
+    // 依赖列表刷新（点赞/关注）与当前页索引，两者都只影响本页
+    return Obx(() {
+      if (index >= controller.videos.length) {
+        return const SizedBox.shrink();
+      }
+      final video = controller.videos[index];
+      final active = controller.currentIndex.value == index;
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          if (!active) return;
+          feedBack();
+          controller.togglePlay();
+        },
+        onDoubleTap: () {
+          if (!active) return;
+          feedBack();
+          controller.onLike();
+        },
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            _cover(video),
+            if (active) _playerLayer(),
+            const _Scrim(),
+            if (active) _danmakuLayer(context, video),
+            if (active) _bufferingIndicator(),
+            if (active) _pausedIndicator(),
+            if (active) _errorOverlay(),
+            _BottomInfo(controller: controller, video: video, active: active),
+            _ActionRail(controller: controller, video: video, active: active),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _cover(FeedVideo video) {
+    return ColoredBox(
+      color: Colors.black,
+      child: NetworkImgLayer(
+        src: video.cover,
+        width: double.infinity,
+        height: double.infinity,
+        fit: BoxFit.cover,
+      ),
+    );
+  }
+
+  Widget _playerLayer() {
+    return Obx(() {
+      final player = controller.plPlayerController;
+      final videoController = player.videoController;
+      if (videoController == null) return const SizedBox.shrink();
+      final videoFit = player.videoFit.value;
+      return Transform.flip(
+        flipX: player.flipX.value,
+        flipY: player.flipY.value,
+        child: FittedBox(
+          fit: videoFit.boxFit,
+          clipBehavior: Clip.hardEdge,
+          child: SimpleVideo(
+            controller: videoController,
+            aspectRatio: videoFit.aspectRatio,
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _danmakuLayer(BuildContext context, FeedVideo video) {
+    return Obx(() {
+      final player = controller.plPlayerController;
+      final cid = video.cid;
+      if (!player.enableShowDanmaku.value || cid == null) {
+        return const SizedBox.shrink();
+      }
+      return IgnorePointer(
+        child: PlDanmaku(
+          key: ValueKey<int>(cid),
+          cid: cid,
+          playerController: player,
+          isFullScreen: true,
+          isFileSource: false,
+          size: MediaQuery.sizeOf(context),
+        ),
+      );
+    });
+  }
+
+  Widget _bufferingIndicator() {
+    return Obx(() {
+      if (!controller.plPlayerController.isBuffering.value) {
+        return const SizedBox.shrink();
+      }
+      return const Center(
+        child: SizedBox(
+          width: 26,
+          height: 26,
+          child: CircularProgressIndicator(
+            strokeWidth: 2.4,
+            color: Colors.white70,
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _pausedIndicator() {
+    return Obx(() {
+      final player = controller.plPlayerController;
+      if (player.playerStatus.isPlaying || player.isBuffering.value) {
+        return const SizedBox.shrink();
+      }
+      return IgnorePointer(
+        child: Center(
+          child: Container(
+            width: 64,
+            height: 64,
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              color: Colors.black38,
+            ),
+            child: const Icon(
+              Icons.play_arrow_rounded,
+              color: Colors.white,
+              size: 40,
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _errorOverlay() {
+    return Obx(() {
+      final message = controller.itemError.value;
+      if (message == null) return const SizedBox.shrink();
+      return IgnorePointer(
+        child: Align(
+          alignment: Alignment.center,
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 40),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.black54,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white70, fontSize: 13),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}
+
+class _Scrim extends StatelessWidget {
+  const _Scrim();
+
+  @override
+  Widget build(BuildContext context) {
+    return const IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Colors.black38,
+              Colors.transparent,
+              Colors.transparent,
+              Colors.black87,
+            ],
+            stops: [0, 0.22, 0.55, 1],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionRail extends StatelessWidget {
+  const _ActionRail({
+    required this.controller,
+    required this.video,
+    required this.active,
+  });
+
+  final VerticalFeedController controller;
+  final FeedVideo video;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      right: 8,
+      bottom: 132,
+      child: IgnorePointer(
+        ignoring: !active,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _upAvatar(context),
+            const SizedBox(height: 18),
+            _RailButton(
+              icon: video.liked
+                  ? Icons.thumb_up_rounded
+                  : Icons.thumb_up_outlined,
+              color: video.liked ? const Color(0xFFFB7299) : Colors.white,
+              label: _formatCount(video.stat?.like),
+              onTap: controller.onLike,
+            ),
+            _RailButton(
+              icon: Icons.monetization_on_outlined,
+              label: '投币',
+              onTap: controller.openVideoPage,
+            ),
+            _RailButton(
+              icon: Icons.star_border_rounded,
+              label: '收藏',
+              onTap: controller.openVideoPage,
+            ),
+            _RailButton(
+              icon: Icons.share_outlined,
+              label: '分享',
+              onTap: controller.onShare,
+            ),
+            _RailButton(
+              icon: Icons.mode_comment_outlined,
+              label: _formatCount(video.danmakuCount),
+              onTap: controller.openVideoPage,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _upAvatar(BuildContext context) {
+    return SizedBox(
+      width: 46,
+      height: 60,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.topCenter,
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white, width: 1.4),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: DecoratedBox(
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                color: Color(0xFF555555),
+              ),
+              child: Center(
+                child: Text(
+                  _upInitial(video),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (!video.isFollowed)
+            Positioned(
+              bottom: 0,
+              child: GestureDetector(
+                onTap: controller.onFollow,
+                child: Container(
+                  width: 20,
+                  height: 20,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Color(0xFFFB7299),
+                  ),
+                  child: const Icon(
+                    Icons.add_rounded,
+                    size: 16,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RailButton extends StatelessWidget {
+  const _RailButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.color = Colors.white,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        feedBack();
+        onTap();
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 30,
+              color: color,
+              shadows: const [Shadow(blurRadius: 6, color: Colors.black54)],
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 11,
+                color: Colors.white,
+                shadows: [Shadow(blurRadius: 4, color: Colors.black54)],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BottomInfo extends StatelessWidget {
+  const _BottomInfo({
+    required this.controller,
+    required this.video,
+    required this.active,
+  });
+
+  final VerticalFeedController controller;
+  final FeedVideo video;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 0,
+      child: SafeArea(
+        top: false,
+        child: IgnorePointer(
+          ignoring: !active,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 66, 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  video.title ?? '',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    height: 1.3,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.play_arrow_rounded,
+                      size: 14,
+                      color: Colors.white70,
+                    ),
+                    Text(
+                      '${_formatCount(video.viewCount)} 播放',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.white70,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    const Icon(
+                      Icons.subtitles_outlined,
+                      size: 13,
+                      color: Colors.white70,
+                    ),
+                    Text(
+                      '${_formatCount(video.danmakuCount)} 弹幕',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.white70,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Text(
+                        '@${video.upName ?? ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.white70,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (active) _FeedProgressBar(controller: controller),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FeedProgressBar extends StatelessWidget {
+  const _FeedProgressBar({required this.controller});
+
+  final VerticalFeedController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      final player = controller.plPlayerController;
+      final duration = player.duration.value * 1000;
+      final position = player.position.value;
+      final buffered = player.buffered.value;
+      final progress = duration > 0
+          ? (position / duration).clamp(0.0, 1.0)
+          : 0.0;
+      final bufferedProgress = duration > 0
+          ? (buffered / duration).clamp(0.0, 1.0)
+          : 0.0;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth;
+              void seek(double dx) {
+                if (duration <= 0) return;
+                final ratio = (dx / width).clamp(0.0, 1.0);
+                unawaited(controller.seekTo((duration * ratio).round()));
+              }
+
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapDown: (details) => seek(details.localPosition.dx),
+                onHorizontalDragUpdate: (details) =>
+                    seek(details.localPosition.dx),
+                child: SizedBox(
+                  height: 16,
+                  child: Center(
+                    child: Stack(
+                      alignment: Alignment.centerLeft,
+                      children: [
+                        Container(
+                          height: 3,
+                          decoration: BoxDecoration(
+                            color: Colors.white24,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                        FractionallySizedBox(
+                          widthFactor: bufferedProgress,
+                          child: Container(
+                            height: 3,
+                            color: Colors.white38,
+                          ),
+                        ),
+                        FractionallySizedBox(
+                          widthFactor: progress,
+                          child: Container(
+                            height: 3,
+                            color: const Color(0xFFFB7299),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+          Row(
+            children: [
+              Text(
+                _formatDuration(position),
+                style: const TextStyle(fontSize: 11, color: Colors.white70),
+              ),
+              const Spacer(),
+              Text(
+                _formatDuration(duration),
+                style: const TextStyle(fontSize: 11, color: Colors.white70),
+              ),
+            ],
+          ),
+        ],
+      );
+    });
+  }
+}
+
+class _ListViewPlaceholder extends StatelessWidget {
+  const _ListViewPlaceholder({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            message,
+            style: const TextStyle(color: Colors.white70, fontSize: 14),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 12),
+          FilledButton.tonal(
+            onPressed: onRetry,
+            child: const Text('重试'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String _formatDuration(int milliseconds) {
+  if (milliseconds <= 0) return '00:00';
+  final duration = Duration(milliseconds: milliseconds);
+  final minutes = duration.inMinutes;
+  final seconds = duration.inSeconds % 60;
+  return '${minutes.toString().padLeft(2, '0')}:'
+      '${seconds.toString().padLeft(2, '0')}';
+}
+
+String _upInitial(FeedVideo video) {
+  final name = video.upName;
+  if (name == null || name.isEmpty) return 'UP';
+  return name.substring(0, 1).toUpperCase();
+}
+
+String _formatCount(int? count) {
+  if (count == null || count <= 0) return '0';
+  if (count >= 100000000) {
+    return '${(count / 100000000).toStringAsFixed(1)}亿';
+  }
+  if (count >= 10000) {
+    return '${(count / 10000).toStringAsFixed(1)}万';
+  }
+  return '$count';
+}
