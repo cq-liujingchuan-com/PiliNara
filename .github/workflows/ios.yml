@@ -166,8 +166,30 @@ jobs:
         run: lib/scripts/patch.ps1 iOS
 
       - name: Build iOS
+        shell: bash
+        # Probe mirrors 写进 GITHUB_ENV 的 url.<mirror>/https://github.com/.insteadOf 会被
+        # CocoaPods 继承：pod install 内部用 git clone 拉 pod 源码时被改写到 gh-proxy，
+        # 而 gh-proxy 不支持 git 的智能协议（报 HTTP 520 / expected flush after ref listing），
+        # 导致 OrderedSet 这类未进本机缓存的 pod 安装失败。pub 依赖已经在上一步拉完，
+        # 这一步显式把 GIT_CONFIG_COUNT 归零，让 CocoaPods 直连 github。
+        env:
+          GIT_CONFIG_COUNT: "0"
         run: |
-          flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub
+          set -eo pipefail
+          ok=0
+          for i in 1 2 3; do
+            echo "== 第 $i 次尝试 flutter build ios =="
+            if flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub; then
+              ok=1
+              break
+            fi
+            echo "::warning::第 $i 次 flutter build ios 失败，15 秒后重试"
+            sleep 15
+          done
+          if [ "$ok" != 1 ]; then
+            echo '::error::flutter build ios 连续 3 次失败'
+            exit 1
+          fi
           ln -sf ./build/ios/iphoneos Payload
           # make AltSign happy...
           find Payload/Runner.app/Frameworks -type d -name "*.framework" -exec codesign --force --sign - --preserve-metadata=identifier,entitlements {} \;
