@@ -45,7 +45,8 @@ import 'package:cached_network_image_ce/cached_network_image.dart';
 import 'package:flutter/gestures.dart' show LongPressGestureRecognizer;
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:get/get.dart';
-import 'package:material_ui/material_ui.dart' hide Image;
+// material_ui >=1.14 也导出了 LoadingIndicator，与本项目自己的同名组件冲突，这里一并隐藏
+import 'package:material_ui/material_ui.dart' hide Image, LoadingIndicator;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
