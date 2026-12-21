@@ -57,10 +57,44 @@ jobs:
           "$DEST/pwsh" -v
 
       - name: Setup flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version-file: pubspec.yaml
+        shell: bash
+        env:
+          # 国内自托管 Mac 直连 Google 存储不稳定，默认走 Flutter 官方中国镜像；
+          # 该镜像同时代理 SDK 与 engine artifacts，pub 也走镜像。
+          FLUTTER_MIRROR: ${{ vars.FLUTTER_MIRROR || 'https://storage.flutter-io.cn' }}
+          # flutter 自己的 artifact 下载也认这个变量
+          FLUTTER_STORAGE_BASE_URL: ${{ vars.FLUTTER_MIRROR || 'https://storage.flutter-io.cn' }}
+          PUB_HOSTED_URL: https://pub.flutter-io.cn
+        run: |
+          # 不再用 subosito/flutter-action：它在自托管 Mac 上依赖 yq，而自托管机器
+          # 不保证有 yq/brew，会以 "yq not found" 直接失败。这里按 pubspec.yaml
+          # 里锁定的版本直接装 SDK，避免额外依赖。
+          set -euo pipefail
+          VERSION="$(sed -n 's/^  flutter:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' pubspec.yaml | head -1)"
+          if [ -z "$VERSION" ]; then
+            echo '::error::pubspec.yaml 的 environment.flutter 未声明版本'
+            exit 1
+          fi
+          case "$(uname -m)" in
+            arm64) ARCH_SUFFIX='_arm64' ;;
+            *)     ARCH_SUFFIX='' ;;
+          esac
+          ZIP="flutter_macos${ARCH_SUFFIX}_${VERSION}-stable.zip"
+          SDK_ROOT="$HOME/flutter-sdk/$VERSION"
+          if [ ! -x "$SDK_ROOT/flutter/bin/flutter" ]; then
+            mkdir -p "$HOME/flutter-sdk" "$SDK_ROOT"
+            echo "下载 $FLUTTER_MIRROR/flutter_infra_release/releases/stable/macos/$ZIP"
+            curl -fL --retry 3 --connect-timeout 15 \
+              -o "$HOME/$ZIP" \
+              "$FLUTTER_MIRROR/flutter_infra_release/releases/stable/macos/$ZIP"
+            unzip -q -o "$HOME/$ZIP" -d "$SDK_ROOT"
+            rm -f "$HOME/$ZIP"
+          fi
+          echo "FLUTTER_STORAGE_BASE_URL=$FLUTTER_MIRROR" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/flutter/bin" >> "$GITHUB_PATH"
+          git config --global --add safe.directory "$SDK_ROOT/flutter" || true
+          "$SDK_ROOT/flutter/bin/flutter" --version
+          "$SDK_ROOT/flutter/bin/flutter" precache --ios
 
       - name: Set and Extract version
         shell: pwsh
