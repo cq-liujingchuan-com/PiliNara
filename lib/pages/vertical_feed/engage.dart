@@ -34,7 +34,7 @@ class FeedEngageController extends GetxController
     if (prev != null) {
       prev
         ..liked = hasLike.value
-        ..coinNum = coinNum.value
+        ..coinNum = coinNum.value.toInt()
         ..hasFav = hasFav.value;
     }
     video = value;
@@ -118,8 +118,9 @@ class FeedEngageController extends GetxController
       }
       if (response.fav == true && !hasFav.value) {
         hasFav.value = true;
-        video.hasFav = true;
-        video.favCount += 1;
+        video
+          ..hasFav = true
+          ..favCount += 1;
       }
       onChanged?.call();
     } else {

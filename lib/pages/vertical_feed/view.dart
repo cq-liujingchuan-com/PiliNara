@@ -211,7 +211,7 @@ class _FeedItemPage extends StatelessWidget {
       // 互动状态以 engage 的 Rx 为准：投币/收藏完右侧栏文字跟着变
       final engage = controller.engage;
       final liked = engage.hasLike.value;
-      final coinNum = engage.coinNum.value;
+      final coinNum = engage.coinNum.value.toInt();
       final hasFav = engage.hasFav.value;
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
