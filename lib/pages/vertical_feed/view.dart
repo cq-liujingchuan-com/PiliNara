@@ -373,32 +373,40 @@ class _FeedItemPage extends StatelessWidget {
   }
 
   /// 视频层：铺满整屏，画面自己居中留黑边（contain）。
-  /// 放大只放大这一层，浮在上面的控件原地不动。
+  /// 双指放大只放大画面本身：弹幕和缓冲/暂停/错误浮层都留在缩放层外面，
+  /// 否则弹幕会跟着一起放大、字号糊成一片。
   Widget _videoLayer(FeedVideo video, bool active) {
     return ClipRect(
-      child: Obx(() {
-        final zoom = controller.zoomScale.value;
-        return Transform.scale(
-          scale: zoom,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              _cover(video),
-              // 播放器还没切到这条视频时先留封面，
-              // 别让上一条的画面顶着
-              if (active && controller.isPlayerOnVideo(index)) _playerLayer(),
-              if (active)
-                LayoutBuilder(
-                  builder: (context, box) =>
-                      _danmakuLayer(context, video, box.biggest),
-                ),
-              if (active) _bufferingIndicator(),
-              if (active) _pausedIndicator(),
-              if (active) _errorOverlay(),
-            ],
-          ),
-        );
-      }),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Obx(() {
+            final zoom = controller.zoomScale.value;
+            return Transform.scale(
+              scale: zoom,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  _cover(video),
+                  // 播放器还没切到这条视频时先留封面，
+                  // 别让上一条的画面顶着
+                  if (active && controller.isPlayerOnVideo(index))
+                    _playerLayer(),
+                ],
+              ),
+            );
+          }),
+          // 弹幕按整屏尺寸排轨道，但不吃缩放
+          if (active)
+            LayoutBuilder(
+              builder: (context, box) =>
+                  _danmakuLayer(context, video, box.biggest),
+            ),
+          if (active) _bufferingIndicator(),
+          if (active) _pausedIndicator(),
+          if (active) _errorOverlay(),
+        ],
+      ),
     );
   }
 
