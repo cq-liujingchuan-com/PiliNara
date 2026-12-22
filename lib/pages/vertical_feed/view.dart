@@ -761,15 +761,15 @@ class _FeedProgressBar extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           // 复用播放页那条进度条：进度、缓冲、分段、看点、高能条同一份代码
-          Obx(
-            () => PlPlayerProgressBar(
-              controller: player,
-              dmTrend: controller.dmTrend,
-              interactive: true,
-              barHeight: 4,
-              thumbRadius: 5,
-              color: const Color(0xFFFB7299),
-            ),
+          // 进度条内部自己就套了 Obx，外面再包一层不读任何 Rx 的 Obx，
+          // GetX 会直接抛 improper use of a GetX，这里不要包。
+          PlPlayerProgressBar(
+            controller: player,
+            dmTrend: controller.dmTrend,
+            interactive: true,
+            barHeight: 4,
+            thumbRadius: 5,
+            color: const Color(0xFFFB7299),
           ),
           const SizedBox(height: 4),
           Row(
