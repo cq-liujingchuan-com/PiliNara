@@ -7,6 +7,7 @@ import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/update_downloader.dart';
 import 'package:PiliPlus/utils/update_mirror.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
@@ -56,11 +57,15 @@ abstract final class Update {
           animationType: SmartAnimationType.centerFade_otherSlide,
           builder: (context) {
             final colorScheme = ColorScheme.of(context);
-            Widget downloadBtn(String text, {String? ext, String? url}) =>
-                TextButton(
-                  onPressed: () => onDownload(data, ext: ext, url: url),
-                  child: Text(text),
-                );
+            Widget downloadBtn(
+              String text, {
+              String? ext,
+              String? url,
+              String? name,
+            }) => TextButton(
+              onPressed: () => onDownload(data, ext: ext, url: url, name: name),
+              child: Text(text),
+            );
             return AlertDialog(
               title: const Text('🎉 发现新版本 '),
               content: SizedBox(
@@ -107,7 +112,7 @@ abstract final class Update {
                   onPressed: SmartDialog.dismiss,
                   child: Text(
                     '取消',
-                    style: TextStyle(color: colorScheme.outline), 
+                    style: TextStyle(color: colorScheme.outline),
                   ),
                 ),
                 if (Platform.isWindows) ...[
@@ -123,6 +128,7 @@ abstract final class Update {
                         ? '下载 IPA (${bestAsset['name']})'
                         : '下载 APK (${bestAsset['name']})',
                     url: bestAsset['browser_download_url'],
+                    name: bestAsset['name']?.toString(),
                   )
                 else
                   downloadBtn('Github'),
@@ -179,20 +185,25 @@ abstract final class Update {
   }
 
   // 下载适用于当前系统的安装包
-  static Future<void> onDownload(Map data, {String? ext, String? url}) async {
+  static Future<void> onDownload(
+    Map data, {
+    String? ext,
+    String? url,
+    String? name,
+  }) async {
     SmartDialog.dismiss();
     if (url != null) {
-      await _openAsset(url);
+      await _handleAsset(url, name);
       return;
     }
     try {
       Future<void> download(String plat) async {
         if (data['assets'].isNotEmpty) {
           for (Map<String, dynamic> i in data['assets']) {
-            final String name = i['name'];
-            if (name.contains(plat) &&
-                (ext == null || ext.isEmpty ? true : name.endsWith(ext))) {
-              await _openAsset(i['browser_download_url']);
+            final String assetName = i['name'];
+            if (assetName.contains(plat) &&
+                (ext == null || ext.isEmpty ? true : assetName.endsWith(ext))) {
+              await _handleAsset(i['browser_download_url'], assetName);
               return;
             }
           }
@@ -212,6 +223,20 @@ abstract final class Update {
       if (kDebugMode) debugPrint('download error: $e');
       PageUtils.launchURL('${Constants.selfRepoUrl}/releases');
     }
+  }
+
+  /// iOS 上系统浏览器下载 ipa 只会静默存进「文件」App，应用里看不到进度，
+  /// 也不知道存到哪、怎么装；Gnoix 沙盒里外部打开甚至毫无反应。
+  /// 所以 iOS 改走应用内下载 + 保存位置提示 + 分享面板安装。
+  static Future<void> _handleAsset(String url, String? name) async {
+    if (Platform.isIOS) {
+      await UpdateDownloader.start(
+        url: url,
+        fileName: name ?? Uri.parse(url).pathSegments.last,
+      );
+      return;
+    }
+    await _openAsset(url);
   }
 
   /// 附件先探一遍线路：直连 release 附件在国内常常只有几十 KB/s，

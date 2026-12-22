@@ -139,6 +139,11 @@
 			<string>_upnp._tcp</string>
 			<string>_http._tcp</string>
 		</array>
+		<!-- 更新安装包下载到 Documents/updates，开放文件共享让「文件」App 可见 -->
+		<key>UIFileSharingEnabled</key>
+		<true/>
+		<key>LSSupportsOpeningDocumentsInPlace</key>
+		<true/>
 		<key>ITSAppUsesNonExemptEncryption</key>
 		<false/>
 	</dict>

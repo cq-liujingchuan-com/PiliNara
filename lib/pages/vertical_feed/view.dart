@@ -839,7 +839,9 @@ class _BottomInfo extends StatelessWidget {
               children: [
                 _upAvatar(),
                 const SizedBox(width: 8),
-                Expanded(
+                // 用 Flexible 而不是 Expanded：昵称占满剩余宽度会把关注按钮
+                // 顶到最右边，这里让按钮紧挨昵称，昵称过长时自身省略
+                Flexible(
                   child: Text(
                     video.upName ?? 'UP主',
                     maxLines: 1,
@@ -851,6 +853,7 @@ class _BottomInfo extends StatelessWidget {
                     ),
                   ),
                 ),
+                const SizedBox(width: 8),
                 GestureDetector(
                   onTap: () {
                     feedBack();
