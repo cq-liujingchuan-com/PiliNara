@@ -16,7 +16,18 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 
 /// https://github.com/hanydd/BilibiliSponsorBlock/wiki/API
 abstract final class SponsorBlock {
-  static String get blockServer => Pref.blockServer;
+  /// 服务器地址做规范化：补协议、去掉末尾斜杠，避免拼出 `//api` 或无效 URL
+  static String get blockServer {
+    var server = Pref.blockServer.trim();
+    if (!server.startsWith('http://') && !server.startsWith('https://')) {
+      server = 'https://$server';
+    }
+    while (server.endsWith('/')) {
+      server = server.substring(0, server.length - 1);
+    }
+    return server;
+  }
+
   static final options = Options(
     followRedirects: true,
     // https://github.com/hanydd/BilibiliSponsorBlock/wiki/API#1-%E5%85%AC%E7%94%A8%E5%8F%82%E6%95%B0
@@ -107,10 +118,19 @@ abstract final class SponsorBlock {
       _api(SponsorBlockApi.uptimeStatus),
       options: options,
     );
-    if (res.statusCode == 200 &&
-        res.data is String &&
-        Utils.isStringNumeric(res.data)) {
-      return const Success(null);
+    // /api/status/uptime 返回的是运行秒数：有的服务端用 text/plain 返回字符串，
+    // 有的返回 application/json 的数字，dio 会解析成 num（double/int），两种都要认。
+    // 之前只接受 String，导致 JSON 数字被误判为「错误」。
+    if (res.statusCode == 200) {
+      final data = res.data;
+      final ok = switch (data) {
+        num value => value.isFinite && !value.isNaN,
+        String value => Utils.isStringNumeric(value.trim()),
+        _ => false,
+      };
+      if (ok) {
+        return const Success(null);
+      }
     }
     return getErrMsg(res);
   }

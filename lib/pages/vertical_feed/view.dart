@@ -145,10 +145,18 @@ class _VerticalFeedPageState extends State<VerticalFeedPage> {
                 ),
               ),
             ),
-            // 顶栏跟信息栏一起显隐：单击后整屏只剩画面和进度条
-            if (controller.overlayVisible.value)
-              _TopBar(controller: controller),
-            if (controller.videos.length < 2) const _ShortListHint(),
+            // 顶栏跟信息栏一起显隐：单击后整屏只剩画面和进度条。
+            // 单独订阅 overlayVisible，切换显隐时只重建顶栏，不带着 PageView 一起重建
+            Obx(
+              () => controller.overlayVisible.value
+                  ? _TopBar(controller: controller)
+                  : const SizedBox.shrink(),
+            ),
+            Obx(
+              () => controller.videos.length < 2
+                  ? const _ShortListHint()
+                  : const SizedBox.shrink(),
+            ),
           ],
         );
       }),
@@ -261,7 +269,6 @@ class _FeedItemPage extends StatelessWidget {
       }
       final video = controller.videos[index];
       final active = controller.currentIndex.value == index;
-      final visible = controller.overlayVisible.value;
       final isEnd = controller.end.value;
       // 互动状态以 engage 的 Rx 为准（投币/收藏完右侧栏文字跟着变），但 Rx
       // 只代表台前这一条；相邻页还没 bind，用模型里自己存的状态，
@@ -319,57 +326,72 @@ class _FeedItemPage extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             _videoLayer(video, active),
-            // 上下两条渐变：白字压在亮画面上也看得清
-            if (visible) const IgnorePointer(child: _Scrim()),
-            AnimatedOpacity(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOut,
-              opacity: visible ? 1 : 0,
-              child: IgnorePointer(
-                ignoring: !visible || !active,
-                child: Align(
-                  alignment: Alignment.bottomCenter,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Expanded(
-                            child: _BottomInfo(
+            // 浮层显隐单独订阅：单击切换时只重建遮罩和浮层，视频层/弹幕/播放器不重建
+            Obx(() {
+              final visible = controller.overlayVisible.value;
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  // 上下两条渐变：白字压在亮画面上也看得清
+                  if (visible) const IgnorePointer(child: _Scrim()),
+                  AnimatedOpacity(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOut,
+                    opacity: visible ? 1 : 0,
+                    child: IgnorePointer(
+                      ignoring: !visible || !active,
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Expanded(
+                                  child: _BottomInfo(
+                                    controller: controller,
+                                    video: video,
+                                    active: active,
+                                    isEnd: isEnd,
+                                  ),
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    right: 6,
+                                    bottom: 4,
+                                  ),
+                                  child: _ActionRail(
+                                    controller: controller,
+                                    video: video,
+                                    active: active,
+                                    liked: liked,
+                                    coinNum: coinNum,
+                                    hasFav: hasFav,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            // 进度条 / 高能条贴着发弹幕框上沿：在「xx播放 · xx弹幕」底下，
+                            // 不再浮到信息栏上面去
+                            _ControlBar(
+                              controller: controller,
+                              active: active,
+                            ),
+                            _BottomBar(
                               controller: controller,
                               video: video,
                               active: active,
-                              isEnd: isEnd,
                             ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6, bottom: 4),
-                            child: _ActionRail(
-                              controller: controller,
-                              video: video,
-                              active: active,
-                              liked: liked,
-                              coinNum: coinNum,
-                              hasFav: hasFav,
-                            ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                      // 进度条 / 高能条贴着发弹幕框上沿：在「xx播放 · xx弹幕」底下，
-                      // 不再浮到信息栏上面去
-                      _ControlBar(controller: controller, active: active),
-                      _BottomBar(
-                        controller: controller,
-                        video: video,
-                        active: active,
-                      ),
-                    ],
+                    ),
                   ),
-                ),
-              ),
-            ),
+                ],
+              );
+            }),
             _zoomBadge(context),
           ],
         ),
@@ -464,16 +486,30 @@ class _FeedItemPage extends StatelessWidget {
   }
 
   Widget _cover(FeedVideo video) {
-    return ColoredBox(
-      color: Colors.black,
-      child: NetworkImgLayer(
-        src: video.cover,
-        width: double.infinity,
-        height: double.infinity,
-        // 视频层铺满整屏，横屏视频本来就会上下留黑边：cover 会切掉画面，
-        // 用整幅显示，浮层压在黑边和画面上都好看
-        fit: BoxFit.contain,
-      ),
+    // 之前传 double.infinity，cacheSize 只能返回 null，整张原图按原始分辨率解码，
+    // 全屏封面 + 相邻页常驻会吃掉大量内存和 GPU 带宽。按实际布局尺寸限制解码尺寸。
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final media = MediaQuery.sizeOf(context);
+        final width = constraints.maxWidth.isFinite && constraints.maxWidth > 0
+            ? constraints.maxWidth
+            : media.width;
+        final height =
+            constraints.maxHeight.isFinite && constraints.maxHeight > 0
+            ? constraints.maxHeight
+            : media.height;
+        return ColoredBox(
+          color: Colors.black,
+          child: NetworkImgLayer(
+            src: video.cover,
+            width: width,
+            height: height,
+            // 视频层铺满整屏，横屏视频本来就会上下留黑边：cover 会切掉画面，
+            // 用整幅显示，浮层压在黑边和画面上都好看
+            fit: BoxFit.contain,
+          ),
+        );
+      },
     );
   }
 

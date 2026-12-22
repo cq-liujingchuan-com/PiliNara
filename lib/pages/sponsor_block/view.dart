@@ -43,6 +43,8 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
   bool _blockTrack = Pref.blockTrack;
   final _serverStatus = Rxn<bool>();
   final _userInfo = LoadingState<UserInfo>.loading().obs;
+  int _statusToken = 0;
+  int _userInfoToken = 0;
 
   Box setting = GStorage.setting;
 
@@ -60,15 +62,24 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
   }
 
   Future<void> _checkServerStatus() async {
-    _serverStatus.value = (await SponsorBlock.uptimeStatus()).isSuccess;
+    final token = ++_statusToken;
+    final ok = (await SponsorBlock.uptimeStatus()).isSuccess;
+    // 切换服务器地址后旧请求可能更晚返回，只认最后一次检测
+    if (mounted && token == _statusToken) {
+      _serverStatus.value = ok;
+    }
   }
 
   Future<void> _getUserInfo() async {
-    _userInfo.value = await SponsorBlock.userInfo(const [
+    final token = ++_userInfoToken;
+    final result = await SponsorBlock.userInfo(const [
       'viewCount',
       'minutesSaved',
       'segmentCount',
     ], userId: _userId);
+    if (mounted && token == _userInfoToken) {
+      _userInfo.value = result;
+    }
   }
 
   Widget _blockLimitItem(
@@ -369,6 +380,9 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
                     _blockServer = HttpString.sponsorBlockBaseUrl;
                     setting.put(SettingBoxKey.blockServer, _blockServer);
                     AccountManager.blockServer = _blockServer;
+                    _serverStatus.value = null;
+                    _checkServerStatus();
+                    _getUserInfo();
                     (context as Element).markNeedsBuild();
                   },
                   child: const Text('重置'),
@@ -385,9 +399,10 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
                 TextButton(
                   onPressed: () {
                     Get.back();
-                    _blockServer = _textController.text;
+                    _blockServer = _textController.text.trim();
                     setting.put(SettingBoxKey.blockServer, _blockServer);
                     AccountManager.blockServer = _blockServer;
+                    _serverStatus.value = null;
                     _checkServerStatus();
                     _getUserInfo();
                     (context as Element).markNeedsBuild();
@@ -416,7 +431,7 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
       Color? color;
       switch (_serverStatus.value) {
         case null:
-          status = '——';
+          status = '检测中…';
         case true:
           status = '正常';
           color = theme.colorScheme.primary;

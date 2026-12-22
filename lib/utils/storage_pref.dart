@@ -626,10 +626,20 @@ abstract final class Pref {
     defaultValue: false,
   );
 
-  static String get blockServer => _setting.get(
-    SettingBoxKey.blockServer,
-    defaultValue: HttpString.sponsorBlockBaseUrl,
-  );
+  static String get blockServer {
+    final server = _setting.get(SettingBoxKey.blockServer);
+    if (server is! String) {
+      return HttpString.sponsorBlockBaseUrl;
+    }
+    final trimmed = server.trim();
+    // 旧默认地址已失效（/api 全部 404），存的是旧默认值时自动迁到新地址
+    if (trimmed.isEmpty ||
+        trimmed == 'https://www.bsbsb.top' ||
+        trimmed == 'https://www.bsbsb.top/') {
+      return HttpString.sponsorBlockBaseUrl;
+    }
+    return trimmed;
+  }
 
   static bool get blockTrack =>
       _setting.get(SettingBoxKey.blockTrack, defaultValue: !kDebugMode);

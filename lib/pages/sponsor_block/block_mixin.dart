@@ -38,6 +38,7 @@ mixin BlockConfigMixin {
 
 mixin BlockMixin on GetxController {
   int? _lastBlockPos;
+  int _lastListenerSecond = -1;
   BlockConfigMixin get blockConfig;
   StreamSubscription<Duration>? _blockListener;
   StreamSubscription<Duration>? get blockListener => _blockListener;
@@ -86,12 +87,16 @@ mixin BlockMixin on GetxController {
     final currentPlayer = player;
     if (_segmentList.isEmpty || currentPlayer == null) return;
     cancelBlockListener();
+    _lastListenerSecond = -1;
     // buffer 是无重放广播流，离线或已缓冲的视频可能不再发出 buffer 事件。
     _blockListener = currentPlayer.stream.position.listen((position) {
-      if (!isClosed && identical(player, currentPlayer) &&
-          currentPlayer.state.duration > Duration.zero) {
-        _onPosChanged(position);
-      }
+      if (isClosed || !identical(player, currentPlayer)) return;
+      if (currentPlayer.state.duration <= Duration.zero) return;
+      // time-pos 事件频率很高，而跳过判断只需要秒级精度：同一秒只处理一次
+      final second = position.inSeconds;
+      if (second == _lastListenerSecond) return;
+      _lastListenerSecond = second;
+      _onPosChanged(position);
     });
   }
 
@@ -466,6 +471,7 @@ mixin BlockMixin on GetxController {
       _blockListener!.cancel();
       _blockListener = null;
     }
+    _lastListenerSecond = -1;
   }
 
   void resetBlock() {

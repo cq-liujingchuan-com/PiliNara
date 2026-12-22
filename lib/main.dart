@@ -262,26 +262,43 @@ class MyApp extends StatelessWidget {
   const MyApp({super.key});
 
   static ColorScheme? _light, _dark;
+  static String? _themeCacheKey;
+  static (ThemeData, ThemeData)? _themeCache;
 
   static (ThemeData, ThemeData) getAllTheme() {
     final dynamicColor = _light != null && _dark != null && Pref.dynamicColor;
+    final customColor = Pref.customColor;
+    final variant = Pref.schemeVariant;
+    final fontWeight = Pref.appFontWeight;
+    final fontFamily = Pref.appFont;
+    final pureBlack = Pref.isPureBlackTheme;
+    final predictiveBack = Pref.enablePredictiveBack;
+    // 主题构建（ColorScheme seed + 整棵 ThemeData）开销不小，根组件每次因
+    // MediaQuery/键盘等重建都会调用这里；参数没变时直接复用上次结果。
+    final key =
+        '${dynamicColor ? '${_light.hashCode}:${_dark.hashCode}' : customColor}'
+        '|${variant.index}|${fontWeight.value}|$fontFamily|$pureBlack|$predictiveBack';
+    if (_themeCacheKey == key && _themeCache != null) {
+      final cached = _themeCache!;
+      ThemeUtils.lightTheme = cached.$1;
+      ThemeUtils.darkTheme = cached.$2;
+      return cached;
+    }
 
     final ColorScheme lightScheme, darkScheme;
     if (dynamicColor) {
       lightScheme = _light!;
       darkScheme = _dark!;
     } else {
-      final customColor = Pref.customColor;
       final brandColor =
           colorThemeTypes.elementAtOrNull(customColor)?.color ??
           Color(customColor);
-      final variant = Pref.schemeVariant;
 
       lightScheme = brandColor.asColorSchemeSeed(variant, .light);
       darkScheme = brandColor.asColorSchemeSeed(variant, .dark);
     }
 
-    return (
+    final result = (
       ThemeUtils.lightTheme = ThemeUtils.getThemeData(
         colorScheme: lightScheme,
         isDynamic: dynamicColor,
@@ -292,6 +309,9 @@ class MyApp extends StatelessWidget {
         isDynamic: dynamicColor,
       ),
     );
+    _themeCacheKey = key;
+    _themeCache = result;
+    return result;
   }
 
   @override

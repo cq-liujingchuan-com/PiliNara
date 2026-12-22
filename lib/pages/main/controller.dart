@@ -71,12 +71,17 @@ class MainController extends GetxController
 
   static const _period = 5 * 60 * 1000;
   late int _lastSelectTime = 0;
+  Timer? _autoUpdateTimer;
 
   @override
   void onInit() {
     super.onInit();
     if (Pref.autoUpdate) {
-      Update.checkUpdate();
+      // 启动阶段首屏渲染和推荐请求优先，检查更新延后几秒再发起，避免抢带宽
+      _autoUpdateTimer = Timer(const Duration(seconds: 4), () {
+        _autoUpdateTimer = null;
+        if (!isClosed) Update.checkUpdate();
+      });
     }
 
     setNavBarConfig();
@@ -385,6 +390,8 @@ class MainController extends GetxController
 
   @override
   void onClose() {
+    _autoUpdateTimer?.cancel();
+    _autoUpdateTimer = null;
     barOffset?.close();
     controller.dispose();
     super.onClose();

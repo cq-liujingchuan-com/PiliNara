@@ -114,7 +114,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   int durationInMilliseconds = 0;
 
   void updateDuration(Duration value) {
-    duration.value = value.inSeconds;
+    final seconds = value.inSeconds;
+    if (duration.value != seconds) {
+      duration.value = seconds;
+    }
     durationInMilliseconds = value.inMilliseconds;
   }
 
@@ -1408,6 +1411,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   final Set<ValueChanged<Duration>> _positionListeners = {};
   final Set<ValueChanged<PlayerStatus>> _statusListeners = {};
 
+  /// 上次向 position 监听者派发的位置（毫秒），用于把高频 time-pos 合并到
+  /// 最多 100ms 一次；弹幕同步本身按 100ms 取整，UI 也不需要更高频率。
+  int _lastNotifiedPositionMs = -1;
+
   Timer? _wakeLockTimer;
 
   void _startWakeLockTimer() {
@@ -1496,7 +1503,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       stream.position.listen((Duration position) {
         final posInSeconds = position.inSeconds;
 
-        unawaited(_updatePlaybackResume());
         if (posInSeconds != this.position.value) {
           if (posInSeconds == 0 && playerStatus.isPlaying) {
             _updatePlaybackState(position: position);
@@ -1507,8 +1513,21 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           makeHeartBeat(posInSeconds);
         }
 
-        for (final element in _positionListeners) {
-          element(position);
+        // 只有待确认起播跳转时才需要跟着位置事件查原生进度
+        if (_playbackResume?.pendingTarget != null) {
+          unawaited(_updatePlaybackResume());
+        }
+
+        if (_positionListeners.isNotEmpty) {
+          final ms = position.inMilliseconds;
+          final delta = ms - _lastNotifiedPositionMs;
+          // 回退（seek）或前进满 100ms 才派发；重复事件直接丢弃
+          if (delta < 0 || delta >= 100) {
+            _lastNotifiedPositionMs = ms;
+            for (final element in _positionListeners) {
+              element(position);
+            }
+          }
         }
       }),
       stream.duration.listen((Duration duration) {
@@ -1516,10 +1535,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         _updateIOSPip();
       }),
       stream.buffer.listen((Duration buffer) {
-        buffered.value = buffer.inSeconds;
+        final seconds = buffer.inSeconds;
+        if (buffered.value != seconds) {
+          buffered.value = seconds;
+        }
       }),
       stream.buffering.listen((bool buffering) {
-        isBuffering.value = buffering;
+        if (isBuffering.value != buffering) {
+          isBuffering.value = buffering;
+        }
         // 自动 CDN：连续卡顿超过阈值就测速切到最快节点（未开启时内部直接返回）
         AutoCdn.onBufferingChanged(
           buffering,
@@ -2653,8 +2677,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void _interruptAutoAudioRestore() {
-    if (!_autoAudioRestoreInProgress &&
-        _autoAudioRestoreCompleter == null) {
+    if (!_autoAudioRestoreInProgress && _autoAudioRestoreCompleter == null) {
       return;
     }
     _autoAudioRestoreGeneration++;
