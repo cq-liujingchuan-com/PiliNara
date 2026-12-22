@@ -1,4 +1,6 @@
 import 'package:PiliPlus/pages/vertical_feed/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
+import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -56,6 +58,9 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
                 ),
               ),
               _qualityList(),
+              _speedSection(),
+              const Divider(height: 1, indent: 20, endIndent: 20),
+              _fitSection(),
               ListTile(
                 dense: true,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 20),
@@ -82,6 +87,103 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
         title: const Text('弹幕', style: TextStyle(fontSize: 14)),
         value: player.enableShowDanmaku.value,
         onChanged: (_) => controller.toggleDanmaku(),
+      ),
+    );
+  }
+
+  /// 倍速：和横屏播放器同一个 speedList、同一个调速入口
+  Widget _speedSection() {
+    final player = controller.plPlayerController;
+    return Obx(() {
+      final current = player.playbackSpeed;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 12, 20, 2),
+            child: Text(
+              '倍速',
+              style: TextStyle(fontSize: 12, color: Colors.white54),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: player.speedList.map((speed) {
+                final isCurrent = (speed - current).abs() < 0.01;
+                return _chip(
+                  '${speed}X',
+                  isCurrent,
+                  () => player.setManualPlaybackSpeed(speed),
+                );
+              }).toList(),
+            ),
+          ),
+        ],
+      );
+    });
+  }
+
+  /// 画面比例：照搬横屏那份 VideoFitType 列表和 toggleVideoFit
+  Widget _fitSection() {
+    final player = controller.plPlayerController;
+    return Obx(() {
+      final current = player.videoFit.value;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 12, 20, 2),
+            child: Text(
+              '画面比例',
+              style: TextStyle(fontSize: 12, color: Colors.white54),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: VideoFitType.values
+                  .map(
+                    (fit) => _chip(
+                      fit.desc,
+                      fit == current,
+                      () => player.toggleVideoFit(fit),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ),
+        ],
+      );
+    });
+  }
+
+  Widget _chip(String label, bool selected, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: () {
+        feedBack();
+        onTap();
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0x33FB7299) : Colors.white10,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? const Color(0xFFFB7299) : Colors.transparent,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            color: selected ? const Color(0xFFFB7299) : Colors.white70,
+          ),
+        ),
       ),
     );
   }

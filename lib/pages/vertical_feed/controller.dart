@@ -5,8 +5,10 @@ import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/pages/vertical_feed/engage.dart';
+import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
 import 'package:PiliPlus/pages/vertical_feed/widgets/settings_sheet.dart';
+import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
@@ -542,6 +544,45 @@ class VerticalFeedController extends GetxController {
 
   void toggleDanmaku() {
     plPlayerController.enableShowDanmaku.toggle();
+  }
+
+  /// 长按倍速：借用横屏播放器那套状态机（长按 2 倍速，松手自动恢复）
+  void setLongPressSpeed(bool pressed) {
+    unawaited(plPlayerController.setLongPressStatus(pressed));
+  }
+
+  /// 发弹幕：走视频页同一个弹幕发送页，发完直接进弹幕轨道
+  void openDanmakuInput(BuildContext context) {
+    final video = currentVideo;
+    final cid = video?.cid;
+    if (video == null || cid == null) {
+      SmartDialog.showToast('视频信息尚未就绪');
+      return;
+    }
+    final isPlaying = plPlayerController.playerStatus.isPlaying;
+    if (isPlaying) unawaited(plPlayerController.pause());
+    unawaited(
+      Get.key.currentState!
+          .push(
+            PublishRoute(
+              pageBuilder: (buildContext, animation, secondaryAnimation) {
+                return SendDanmakuPanel(
+                  cid: cid,
+                  bvid: video.bvid,
+                  progress: plPlayerController.positionInMilliseconds,
+                  onSuccess: (danmaku) {
+                    plPlayerController.danmakuController?.addDanmaku(danmaku);
+                  },
+                );
+              },
+            ),
+          )
+          .then((_) {
+            if (isPlaying) {
+              unawaited(Future<void>.sync(plPlayerController.play));
+            }
+          }),
+    );
   }
 
   Future<void> seekTo(int milliseconds) {

@@ -90,7 +90,9 @@ class _VerticalFeedPageState extends State<VerticalFeedPage> {
                 ),
               ),
             ),
-            _TopBar(controller: controller),
+            // 顶栏跟信息栏一起显隐：单击后整屏只剩画面和进度条
+            if (controller.overlayVisible.value)
+              _TopBar(controller: controller),
             if (controller.videos.length < 2) const _ShortListHint(),
           ],
         );
@@ -122,27 +124,34 @@ class _TopBar extends StatelessWidget {
                 icon: const Icon(
                   Icons.arrow_back_ios_new_rounded,
                   color: Colors.white,
+                  size: 20,
+                ),
+              ),
+              // 和播放页顶栏同一套排法：左侧一行状态文字，右侧搜索 + 更多
+              const Text(
+                '竖屏模式',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 13,
+                  shadows: [Shadow(blurRadius: 4, color: Colors.black54)],
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: '搜索',
+                onPressed: () => Get.toNamed('/search'),
+                icon: const Icon(
+                  Icons.search_rounded,
+                  color: Colors.white,
                   size: 22,
                 ),
               ),
-              const Expanded(
-                child: Text(
-                  '竖屏模式',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                    shadows: [Shadow(blurRadius: 4, color: Colors.black54)],
-                  ),
-                ),
-              ),
-              // 竖屏设置放右上角：弹幕、画质、换一批都在这里
+              // 竖屏设置放右上角：弹幕、画质、倍速、画面比例、换一批都在这
               IconButton(
                 tooltip: '竖屏设置',
                 onPressed: () => controller.openSettings(context),
                 icon: const Icon(
-                  Icons.settings_outlined,
+                  Icons.more_vert_rounded,
                   color: Colors.white,
                   size: 22,
                 ),
@@ -218,84 +227,92 @@ class _FeedItemPage extends StatelessWidget {
           feedBack();
           controller.togglePlay();
         },
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            _cover(video),
-            // 播放器还没切到这条视频时先留封面，别让上一条的画面顶着
-            if (active && controller.isPlayerOnVideo(index)) _playerLayer(),
-            const _Scrim(),
-            if (active) _danmakuLayer(context, video),
-            if (active) _bufferingIndicator(),
-            if (active) _pausedIndicator(),
-            if (active) _errorOverlay(),
-            _bottomArea(
-              context,
-              video,
-              active: active,
-              visible: visible,
-              isEnd: isEnd,
-              liked: liked,
-              coinNum: coinNum,
-              hasFav: hasFav,
-            ),
-          ],
-        ),
-      );
-    });
-  }
-
-  /// 底部整块（右侧互动栏 + 信息栏）：一起出现一起淡出，
-  /// 信息栏因此能占满整行宽度，不再给右侧图标让位。
-  Widget _bottomArea(
-    BuildContext context,
-    FeedVideo video, {
-    required bool active,
-    required bool visible,
-    required bool isEnd,
-    required bool liked,
-    required int coinNum,
-    required bool hasFav,
-  }) {
-    return Positioned(
-      left: 0,
-      right: 0,
-      bottom: 0,
-      child: SafeArea(
-        top: false,
-        child: IgnorePointer(
-          ignoring: !visible,
-          child: AnimatedOpacity(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOut,
-            opacity: visible ? 1 : 0,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
+        // 长按倍速：直接借用横屏播放器那套状态机，松手自己恢复
+        onLongPressStart: (_) {
+          if (!active) return;
+          feedBack();
+          controller.setLongPressSpeed(true);
+        },
+        onLongPressEnd: (_) {
+          if (!active) return;
+          controller.setLongPressSpeed(false);
+        },
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // 上视频下信息：横屏视频按截图在上半屏留黑边，竖屏视频多占一点
+            final videoHeight = constraints.maxHeight *
+                (video.isVertical == true ? 0.7 : 0.46);
+            return Column(
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 8, bottom: 6),
-                  child: _ActionRail(
-                    controller: controller,
-                    video: video,
-                    active: active,
-                    liked: liked,
-                    coinNum: coinNum,
-                    hasFav: hasFav,
+                SizedBox(
+                  height: videoHeight,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      _cover(video),
+                      // 播放器还没切到这条视频时先留封面，别让上一条的画面顶着
+                      if (active && controller.isPlayerOnVideo(index))
+                        _playerLayer(),
+                      if (active)
+                        LayoutBuilder(
+                          builder: (context, box) => _danmakuLayer(
+                            context,
+                            video,
+                            box.biggest,
+                          ),
+                        ),
+                      if (active) _bufferingIndicator(),
+                      if (active) _pausedIndicator(),
+                      if (active) _errorOverlay(),
+                    ],
                   ),
                 ),
-                _BottomInfo(
+                _ControlBar(controller: controller, active: active),
+                Expanded(
+                  child: IgnorePointer(
+                    ignoring: !visible || !active,
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOut,
+                      opacity: visible ? 1 : 0,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Expanded(
+                            child: _BottomInfo(
+                              controller: controller,
+                              video: video,
+                              active: active,
+                              isEnd: isEnd,
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6, bottom: 4),
+                            child: _ActionRail(
+                              controller: controller,
+                              video: video,
+                              active: active,
+                              liked: liked,
+                              coinNum: coinNum,
+                              hasFav: hasFav,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                _BottomBar(
                   controller: controller,
                   video: video,
                   active: active,
-                  isEnd: isEnd,
                 ),
               ],
-            ),
-          ),
+            );
+          },
         ),
-      ),
-    );
+      );
+    });
   }
 
   Widget _cover(FeedVideo video) {
@@ -305,7 +322,8 @@ class _FeedItemPage extends StatelessWidget {
         src: video.cover,
         width: double.infinity,
         height: double.infinity,
-        fit: BoxFit.cover,
+        // 改成上下分栏后视频区不再铺满全屏，cover 会切掉画面，改用整幅显示
+        fit: BoxFit.contain,
       ),
     );
   }
@@ -327,7 +345,7 @@ class _FeedItemPage extends StatelessWidget {
     });
   }
 
-  Widget _danmakuLayer(BuildContext context, FeedVideo video) {
+  Widget _danmakuLayer(BuildContext context, FeedVideo video, Size size) {
     return Obx(() {
       final player = controller.plPlayerController;
       final cid = video.cid;
@@ -341,7 +359,8 @@ class _FeedItemPage extends StatelessWidget {
           playerController: player,
           isFullScreen: true,
           isFileSource: false,
-          size: MediaQuery.sizeOf(context),
+          // 视频缩在上半屏后，弹幕轨道也要按视频区高度排，别按整屏算
+          size: size,
         ),
       );
     });
@@ -465,31 +484,6 @@ class _VideoSurface extends StatelessWidget {
   }
 }
 
-class _Scrim extends StatelessWidget {
-  const _Scrim();
-
-  @override
-  Widget build(BuildContext context) {
-    return const IgnorePointer(
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Colors.black12,
-              Colors.transparent,
-              Colors.transparent,
-              Colors.black54,
-            ],
-            stops: [0, 0.16, 0.6, 1],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _ActionRail extends StatelessWidget {
   const _ActionRail({
     required this.controller,
@@ -514,8 +508,6 @@ class _ActionRail extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _upAvatar(context),
-          const SizedBox(height: 18),
           _RailButton(
             icon: liked ? Icons.thumb_up_rounded : Icons.thumb_up_outlined,
             color: liked ? const Color(0xFFFB7299) : Colors.white,
@@ -585,77 +577,6 @@ class _ActionRail extends StatelessWidget {
     );
   }
 
-  Widget _upAvatar(BuildContext context) {
-    return SizedBox(
-      width: 46,
-      height: 60,
-      child: Stack(
-        clipBehavior: Clip.none,
-        alignment: Alignment.topCenter,
-        children: [
-          GestureDetector(
-            onTap: () {
-              feedBack();
-              controller.toUpSpace();
-            },
-            child: Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white, width: 1.4),
-              ),
-              clipBehavior: Clip.antiAlias,
-              // 头像与点击都沿用全局做法：有真头像就显示，点了进 UP 空间
-              child: video.upAvatar == null
-                  ? DecoratedBox(
-                      decoration: const BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Color(0xFF555555),
-                      ),
-                      child: Center(
-                        child: Text(
-                          _upInitial(video),
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 18,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    )
-                  : NetworkImgLayer(
-                      type: .avatar,
-                      width: 44,
-                      height: 44,
-                      src: video.upAvatar,
-                    ),
-            ),
-          ),
-          if (!video.isFollowed)
-            Positioned(
-              bottom: 0,
-              child: GestureDetector(
-                onTap: controller.onFollow,
-                child: Container(
-                  width: 20,
-                  height: 20,
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Color(0xFFFB7299),
-                  ),
-                  child: const Icon(
-                    Icons.add_rounded,
-                    size: 16,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
 }
 
 class _RailButton extends StatelessWidget {
@@ -732,42 +653,56 @@ class _BottomInfo extends StatelessWidget {
     return IgnorePointer(
       ignoring: !active,
       child: Padding(
-        // 信息栏占满宽度：左右各留 14，不再给右侧互动栏让出 66
-        padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+        padding: const EdgeInsets.fromLTRB(14, 0, 8, 6),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (video.isVertical == true) ...[
-              Row(
-                children: [
-                  Container(
+            // UP 行：头像 + 昵称 + 关注按钮，和播放页信息栏是同一套
+            Row(
+              children: [
+                _upAvatar(),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    video.upName ?? 'UP主',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    feedBack();
+                    controller.onFollow();
+                  },
+                  child: Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 5,
-                      vertical: 1,
+                      horizontal: 14,
+                      vertical: 5,
                     ),
                     decoration: BoxDecoration(
-                      border: Border.all(color: Colors.white54, width: 0.8),
-                      borderRadius: BorderRadius.circular(3),
+                      color: video.isFollowed
+                          ? Colors.white24
+                          : const Color(0xFFFB7299),
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                    child: const Text(
-                      '竖屏',
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: Colors.white70,
-                        height: 1.2,
+                    child: Text(
+                      video.isFollowed ? '已关注' : '关注',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  const Text(
-                    '上下滑动切换',
-                    style: TextStyle(fontSize: 10, color: Colors.white38),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 5),
-            ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
             Text(
               video.title ?? '',
               maxLines: 2,
@@ -807,29 +742,253 @@ class _BottomInfo extends StatelessWidget {
                     color: Colors.white70,
                   ),
                 ),
-                const SizedBox(width: 10),
-                Flexible(
-                  child: Text(
-                    video.upName == null ? '' : '@${video.upName}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: Colors.white70,
-                    ),
+                if (video.isVertical == true) ...[
+                  const SizedBox(width: 10),
+                  const Text(
+                    '竖屏 · 上下滑动切换',
+                    style: TextStyle(fontSize: 10, color: Colors.white38),
                   ),
-                ),
+                ],
               ],
             ),
-            const SizedBox(height: 8),
-            if (active) _FeedProgressBar(controller: controller),
             if (isEnd) ...[
               const SizedBox(height: 6),
               const Text(
-                '没有更多推荐了 · 右上角设置里可换一批',
+                '没有更多推荐了 · 右上角更多里可换一批',
                 style: TextStyle(fontSize: 11, color: Colors.white38),
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// UP 头像：有真头像就显示，没有就退回首字母；点了进 UP 空间
+  Widget _upAvatar() {
+    return GestureDetector(
+      onTap: () {
+        feedBack();
+        controller.toUpSpace();
+      },
+      child: Container(
+        width: 36,
+        height: 36,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: Colors.white70, width: 1),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: video.upAvatar == null
+            ? ColoredBox(
+                color: const Color(0xFF555555),
+                child: Center(
+                  child: Text(
+                    _upInitial(video),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              )
+            : NetworkImgLayer(
+                type: .avatar,
+                width: 36,
+                height: 36,
+                src: video.upAvatar,
+              ),
+      ),
+    );
+  }
+}
+
+/// 视频下沿那条：播放/暂停 + 当前时间 / 总时长，下面是全宽细进度条
+class _ControlBar extends StatelessWidget {
+  const _ControlBar({required this.controller, required this.active});
+
+  final VerticalFeedController controller;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final player = controller.plPlayerController;
+    return Obx(() {
+      // position/duration 都是秒，统一换成毫秒再格式化
+      final position = player.position.value * 1000;
+      final duration = player.duration.value * 1000;
+      final playing = player.playerStatus.isPlaying;
+      final speeding = player.longPressStatus.value;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (!active) return;
+                    feedBack();
+                    controller.togglePlay();
+                  },
+                  child: Icon(
+                    playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                    size: 20,
+                    color: Colors.white,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '${_formatDuration(position)} / ${_formatDuration(duration)}',
+                  style: const TextStyle(fontSize: 12, color: Colors.white),
+                ),
+                if (speeding) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0x33FB7299),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: const Text(
+                      '长按倍速中',
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: Color(0xFFFB7299),
+                      ),
+                    ),
+                  ),
+                ],
+                const Spacer(),
+              ],
+            ),
+            const SizedBox(height: 2),
+            if (active) _FeedProgressBar(controller: controller),
+          ],
+        ),
+      );
+    });
+  }
+}
+
+/// 底部操作栏：发弹幕 + 弹幕开关 + 详情页，动作全走控制器里现成的方法
+class _BottomBar extends StatelessWidget {
+  const _BottomBar({
+    required this.controller,
+    required this.video,
+    required this.active,
+  });
+
+  final VerticalFeedController controller;
+  final FeedVideo video;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 6, 6),
+        child: Row(
+          children: [
+            Expanded(
+              child: GestureDetector(
+                onTap: () {
+                  if (!active) return;
+                  feedBack();
+                  controller.openDanmakuInput(context);
+                },
+                child: Container(
+                  height: 34,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.white12,
+                    borderRadius: BorderRadius.circular(17),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(
+                        Icons.edit_outlined,
+                        size: 15,
+                        color: Colors.white38,
+                      ),
+                      SizedBox(width: 6),
+                      Text(
+                        '发弹幕',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: Colors.white38,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Obx(
+              () => _BottomIcon(
+                icon: Icons.subtitles_outlined,
+                label: '弹幕',
+                highlight:
+                    controller.plPlayerController.enableShowDanmaku.value,
+                onTap: () {
+                  feedBack();
+                  controller.toggleDanmaku();
+                },
+              ),
+            ),
+            _BottomIcon(
+              icon: Icons.open_in_new_rounded,
+              label: '详情页',
+              onTap: () {
+                feedBack();
+                controller.openVideoPage();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BottomIcon extends StatelessWidget {
+  const _BottomIcon({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.highlight = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = highlight ? const Color(0xFFFB7299) : Colors.white;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: SizedBox(
+        width: 52,
+        height: 40,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 20, color: color),
+            const SizedBox(height: 1),
+            Text(label, style: TextStyle(fontSize: 9, color: color)),
           ],
         ),
       ),
