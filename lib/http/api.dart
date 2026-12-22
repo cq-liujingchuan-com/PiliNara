@@ -419,8 +419,9 @@ abstract final class Api {
   static const String blackList = '/x/relation/blacks';
 
   // github 获取最新版
+  // 检查更新走自己的仓库：发布（workflow_dispatch 打 tag）会在这里出 release
   static const String latestApp =
-      'https://api.github.com/repos/Starfallan/PiliNara/releases';
+      'https://api.github.com/repos/cq-liujingchuan-com/PiliNara/releases';
 
   // 多少人在看
   // https://api.bilibili.com/x/player/online/total?aid=913663681&cid=1203559746&bvid=BV1MM4y1s7NZ&ts=56427838

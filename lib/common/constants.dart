@@ -1,6 +1,9 @@
 abstract final class Constants {
   static const appName = 'PiliNara';
   static const sourceCodeUrl = 'https://github.com/Starfallan/PiliNara';
+
+  /// 自己的仓库：检查更新、下载安装包用
+  static const selfRepoUrl = 'https://github.com/cq-liujingchuan-com/PiliNara';
   static const upstreamCodeUrl = 'https://github.com/bggRGjQaUbCoE/PiliPlus';
     
 

@@ -57,7 +57,7 @@ abstract final class Update {
         // 用户已选择跳过此版本，静默忽略
       } else {
         Map<String, dynamic>? bestAsset;
-        if (Platform.isAndroid) {
+        if (Platform.isAndroid || Platform.isIOS) {
           bestAsset = await _findBestAsset(data);
         }
         SmartDialog.show(
@@ -85,7 +85,7 @@ abstract final class Update {
                       Text('${data['body']}'),
                       TextButton(
                         onPressed: () => PageUtils.launchURL(
-                          '${Constants.sourceCodeUrl}/commits/main',
+                          '${Constants.selfRepoUrl}/commits/main',
                         ),
                         child: Text(
                           "点此查看完整更新(即commit)内容",
@@ -125,15 +125,14 @@ abstract final class Update {
                   downloadBtn('rpm', ext: 'rpm'),
                   downloadBtn('deb', ext: 'deb'),
                   downloadBtn('targz', ext: 'tar.gz'),
-                ] else if (Platform.isAndroid) ...[
-                  if (bestAsset != null)
-                    downloadBtn(
-                      '下载 APK (${bestAsset['name']})',
-                      url: bestAsset['browser_download_url'],
-                    )
-                  else
-                    downloadBtn('Github'),
-                ] else
+                ] else if (bestAsset != null)
+                  downloadBtn(
+                    Platform.isIOS
+                        ? '下载 IPA (${bestAsset['name']})'
+                        : '下载 APK (${bestAsset['name']})',
+                    url: bestAsset['browser_download_url'],
+                  )
+                else
                   downloadBtn('Github'),
               ],
             );
@@ -177,13 +176,20 @@ abstract final class Update {
       }
     } catch (e) {
       if (kDebugMode) debugPrint('download error: $e');
-      PageUtils.launchURL('${Constants.sourceCodeUrl}/releases/latest');
+      PageUtils.launchURL('${Constants.selfRepoUrl}/releases');
     }
   }
 
   static Future<Map<String, dynamic>?> _findBestAsset(Map data) async {
     final List assets = data['assets'] ?? [];
     if (assets.isEmpty) return null;
+
+    if (Platform.isIOS) {
+      // iOS 侧载包由 CI 以 .ipa 附件发布
+      return assets.firstWhereOrNull(
+        (e) => e['name'].toString().toLowerCase().endsWith('.ipa'),
+      );
+    }
 
     if (Platform.isAndroid) {
       final AndroidDeviceInfo androidInfo =
