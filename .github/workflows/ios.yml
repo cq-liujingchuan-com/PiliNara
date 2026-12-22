@@ -26,6 +26,9 @@ on:
         default: ""
         type: string
 
+permissions:
+  contents: write
+
 jobs:
   build-macos-app:
     name: Release IOS
@@ -216,16 +219,75 @@ jobs:
           find Payload/Runner.app/Frameworks -type d -name "*.framework" -exec codesign --force --sign - --preserve-metadata=identifier,entitlements {} \;
           zip -r9 PiliNara_ios_${{env.version}}.ipa Payload/runner.app
 
+      - name: Export local CA for node
+        # 自托管 Mac 的 node 只认自带根证书：机器上若装了 TLS 拦截代理/企业 CA，
+        # action-gh-release 会报 unable to get local issuer certificate。
+        # 这里把系统钥匙串的证书导成 pem 追加给 node（NODE_EXTRA_CA_CERTS 只追加、不替换）。
+        if: ${{ inputs.tag != '' }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          CA=/tmp/runner-extra-ca.pem
+          : > "$CA"
+          for kc in /Library/Keychains/System.keychain \
+                    /System/Library/Keychains/SystemRootCertificates.keychain \
+                    "$HOME/Library/Keychains/login.keychain-db"; do
+            security find-certificate -a -p "$kc" >> "$CA" 2>/dev/null || true
+          done
+          echo "额外 CA 证书 $(grep -c 'BEGIN CERTIFICATE' "$CA" || true) 张 -> $CA"
+          echo "CA_EXTRA=$CA" >> "$GITHUB_ENV"
+          echo '::group::api.github.com 证书链'
+          openssl s_client -connect api.github.com:443 -servername api.github.com </dev/null 2>/dev/null | head -40 || true
+          echo '::endgroup::'
+
       - name: Release
         # 被 build.yml workflow_call 调用与直接 workflow_dispatch 时，inputs 上下文都可用
         if: ${{ inputs.tag != '' }}
+        id: ghrelease
         uses: softprops/action-gh-release@v3
+        # 动作失败不直接判死 job：下面有 curl 兜底，两条路任一条上传成功就算发布完成
+        continue-on-error: true
+        env:
+          NODE_EXTRA_CA_CERTS: ${{ env.CA_EXTRA }}
         with:
           tag_name: ${{ inputs.tag }}
           name: ${{ inputs.tag }}
           target_commitish: ${{ github.sha }}
           files: |
             PiliNara_ios_*.ipa
+
+      - name: Release fallback (REST)
+        # 官方动作走 node fetch，被本机代理/证书环境挡住时用 curl + REST 直接建 release 并传 ipa
+        if: ${{ inputs.tag != '' && steps.ghrelease.outcome == 'failure' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
+          jget() { python3 -c "import json,sys;d=json.load(sys.stdin);print(d.get('id') or '')"; }
+          rid=$(curl -sS "${auth[@]}" "$API/releases/tags/$TAG" | jget)
+          if [ -z "$rid" ]; then
+            rid=$(curl -sS -X POST "${auth[@]}" \
+              -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"target_commitish\":\"$GITHUB_SHA\"}" \
+              "$API/releases" | jget)
+          fi
+          test -n "$rid"
+          echo "release id=$rid"
+          for f in PiliNara_ios_*.ipa; do
+            name=$(basename "$f")
+            aid=$(curl -sS "${auth[@]}" "$API/releases/$rid/assets?per_page=100" | \
+              python3 -c "import json,sys;print(next((str(a['id']) for a in json.load(sys.stdin) if a['name']==sys.argv[1]),''))" "$name")
+            if [ -n "$aid" ]; then
+              curl -sS -X DELETE "${auth[@]}" "$API/releases/assets/$aid" > /dev/null
+            fi
+            curl -sS -X POST "${auth[@]}" -H 'Content-Type: application/octet-stream' \
+              --data-binary @"$f" \
+              "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/$rid/assets?name=$name" > /dev/null
+            echo "已上传 $name 到 $TAG"
+          done
 
       - name: Upload ios release
         uses: actions/upload-artifact@v7
