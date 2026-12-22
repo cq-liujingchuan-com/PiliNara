@@ -768,7 +768,7 @@ abstract final class Pref {
   static bool get cdnSpeedTest =>
       _setting.get(SettingBoxKey.cdnSpeedTest, defaultValue: true);
 
-  /// 自动 CDN：播放卡顿后自动测速并切到最快节点
+  /// 自动 CDN：启动时与播放卡顿时自动测速并切到最快节点
   static bool get autoCDN =>
       _setting.get(SettingBoxKey.autoCDN, defaultValue: false);
 

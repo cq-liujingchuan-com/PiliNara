@@ -33,7 +33,7 @@ final class CdnClearCustomResult extends CdnSelectResult {
   const CdnClearCustomResult();
 }
 
-/// 自动：卡顿后自动测速切到最快节点（[enabled] 为 false 表示关闭）
+/// 自动：启动时与播放卡顿时自动测速，切到最快节点（[enabled] 为 false 表示关闭）
 final class CdnAutoResult extends CdnSelectResult {
   const CdnAutoResult(this.enabled);
 
@@ -248,11 +248,11 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
   /// 自动项副标题：没开时是说明，开了显示当前测速选中的节点
   String get _autoSubtitle {
     if (!VideoUtils.autoCDN) {
-      return '播放卡顿时自动测速，切到最快节点';
+      return '启动时及播放卡顿时自动测速，选择最快节点';
     }
     final host = VideoUtils.autoCdnHost;
     return host == null
-        ? '已开启，等待卡顿后测速'
+        ? '已开启，将在启动时和卡顿时自动测速'
         : '当前节点：${CdnNodeStore.labelOf(host) ?? host}';
   }
 

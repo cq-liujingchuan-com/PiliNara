@@ -1521,7 +1521,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       stream.buffering.listen((bool buffering) {
         isBuffering.value = buffering;
         // 自动 CDN：连续卡顿超过阈值就测速切到最快节点（未开启时内部直接返回）
-        AutoCdn.onBufferingChanged(buffering, reload: refreshPlayer);
+        AutoCdn.onBufferingChanged(
+          buffering,
+          owner: this,
+          reload: () {
+            // 测速期间缓冲已恢复就不重拉，避免打断正常播放
+            if (isBuffering.value) {
+              unawaited(refreshPlayer());
+            }
+          },
+        );
         if (!playerStatus.isCompleted) {
           _stopWakeLockTimer();
           _updatePlaybackState();
@@ -2789,6 +2798,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
 
     _playerCount = 0;
+    AutoCdn.detach(this);
     if (removeSafeArea) {
       showSystemBar();
     }

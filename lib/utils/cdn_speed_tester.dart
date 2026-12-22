@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/video.dart';
@@ -6,7 +9,7 @@ import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:dio/dio.dart';
 
-/// 单次测速结果：[mbps] 为到首包后 2MB 的下载速度（MB/s，失败为 null），
+/// 单次测速结果：[mbps] 为到首包后限定字节的下载速度（MB/s，失败为 null），
 /// [label] 为给用户看的展示文本。
 final class CdnSpeedResult {
   const CdnSpeedResult(this.mbps, this.label);
@@ -17,21 +20,34 @@ final class CdnSpeedResult {
   static const CdnSpeedResult fail = CdnSpeedResult(null, '测速失败');
 }
 
-/// 下载测速：内置枚举全量测速、节点点按测速、自动 CDN 切换共用
+/// 下载测速：内置枚举全量测速、节点点按测速、自动 CDN 切换共用。
+///
+/// 默认 2MB / 5s；自动 CDN 会用更小的 [maxBytes]/[maxDuration] 与更短的
+/// [timeout]，把一轮全量测速的耗时和流量压到可接受范围。
 class CdnSpeedTester {
-  CdnSpeedTester({this.sample});
+  CdnSpeedTester({
+    this.sample,
+    this.maxBytes = 2 * 1024 * 1024,
+    this.maxDuration = const Duration(seconds: 5),
+    this.timeout = const Duration(seconds: 15),
+  });
 
   BaseItem? sample;
+  final int maxBytes;
+  final Duration maxDuration;
+  final Duration timeout;
   Dio? _dio;
   final List<CancelToken> _tokens = [];
 
   Dio get dio => _dio ??= Dio(
     BaseOptions(
-      connectTimeout: const Duration(seconds: 15),
-      receiveTimeout: const Duration(seconds: 15),
+      connectTimeout: timeout,
+      receiveTimeout: timeout,
+      sendTimeout: timeout,
       headers: {
         'user-agent': BrowserUa.pc,
         'referer': HttpString.baseUrl,
+        'accept-encoding': 'identity',
       },
     ),
   );
@@ -52,27 +68,24 @@ class CdnSpeedTester {
     return sample = item;
   }
 
-  /// 从首包到达开始计时（剔除建连与首字节耗时），下载 2MB 或 5s 即出结果
+  /// 从首包到达开始计时（剔除建连与首字节耗时），下载 [maxBytes] 或
+  /// [maxDuration] 即出结果。用流式读取，读够即断开，不把整个响应放进内存。
   Future<CdnSpeedResult> _run(String url) async {
-    const maxSize = 2 * 1024 * 1024;
-    const maxDuration = 5000000;
     final token = CancelToken();
     _tokens.add(token);
     int received = 0;
-    int baseline = 0;
     int? dataStart;
-    CdnSpeedResult? result;
+    late CdnSpeedResult result;
     final requestStart = DateTime.now().microsecondsSinceEpoch;
     String format(int bytes, int duration) =>
         '${(bytes / duration).toStringAsPrecision(3)}MB/s';
     // 首包后无增量（如单包完成）时退回全程计时
     CdnSpeedResult? snapshot() {
       final now = DateTime.now().microsecondsSinceEpoch;
-      final bytes = received - baseline;
-      if (bytes > 0 && dataStart != null && now > dataStart!) {
+      if (received > 0 && dataStart != null && now > dataStart!) {
         return CdnSpeedResult(
-          bytes / (now - dataStart!),
-          format(bytes, now - dataStart!),
+          received / (now - dataStart!),
+          format(received, now - dataStart!),
         );
       }
       if (received > 0 && now > requestStart) {
@@ -85,38 +98,79 @@ class CdnSpeedTester {
     }
 
     try {
-      await dio.get(
+      final response = await dio.get<ResponseBody>(
         url,
         cancelToken: token,
-        onReceiveProgress: (count, total) {
-          if (dataStart == null) {
-            dataStart = DateTime.now().microsecondsSinceEpoch;
-            baseline = count;
-            received = count;
-            return;
-          }
-          received = count;
-          if (count - baseline >= maxSize ||
-              DateTime.now().microsecondsSinceEpoch - dataStart! >
-                  maxDuration) {
-            result ??= snapshot();
-            token.cancel();
+        options: Options(
+          responseType: ResponseType.stream,
+          headers: const {'accept-encoding': 'identity'},
+        ),
+      );
+      final contentType = response.headers
+          .value(Headers.contentTypeHeader)
+          ?.toLowerCase();
+      // CDN 返回错误页/广告页时不能当成测速成功
+      if (contentType != null &&
+          (contentType.startsWith('text/') || contentType.contains('json'))) {
+        return CdnSpeedResult.fail;
+      }
+      final body = response.data;
+      if (body == null) {
+        return CdnSpeedResult.fail;
+      }
+      final completer = Completer<CdnSpeedResult>();
+      // ignore: cancel_subscriptions
+      StreamSubscription<Uint8List>? sub;
+      Timer? timer;
+      void finish(CdnSpeedResult? value) {
+        if (completer.isCompleted) return;
+        timer?.cancel();
+        final current = sub;
+        if (current != null) unawaited(current.cancel());
+        completer.complete(value ?? CdnSpeedResult.fail);
+      }
+
+      timer = Timer(maxDuration, () {
+        finish(snapshot() ?? const CdnSpeedResult(null, '测速超时'));
+      });
+      sub = body.stream.listen(
+        (chunk) {
+          final now = DateTime.now().microsecondsSinceEpoch;
+          dataStart ??= now;
+          received += chunk.length;
+          if (received >= maxBytes ||
+              now - dataStart! >= maxDuration.inMicroseconds) {
+            finish(snapshot());
           }
         },
+        onError: (Object error) {
+          finish(
+            snapshot() ??
+                CdnSpeedResult(
+                  null,
+                  error is DioException
+                      ? _describeError(error)
+                      : error.toString(),
+                ),
+          );
+        },
+        onDone: () => finish(snapshot()),
+        cancelOnError: true,
       );
-      result ??= snapshot() ?? CdnSpeedResult.fail;
+      result = await completer.future;
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) {
-        result ??= const CdnSpeedResult(null, '测速超时');
+        result = snapshot() ?? const CdnSpeedResult(null, '测速超时');
       } else {
-        result ??= CdnSpeedResult(null, _describeError(e));
+        result = CdnSpeedResult(null, _describeError(e));
       }
     } catch (e) {
-      result ??= CdnSpeedResult(null, e.toString());
+      result = CdnSpeedResult(null, e.toString());
     } finally {
+      if (!token.isCancelled) token.cancel();
       _tokens.remove(token);
     }
-    return result!;
+    return result;
   }
 
   /// 展示文本（对话框里每行显示）

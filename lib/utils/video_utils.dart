@@ -75,7 +75,7 @@ abstract final class VideoUtils {
     if (autoCDN) {
       final autoHost = autoCdnHost;
       return autoHost == null
-          ? '自动（卡顿后测速切换）'
+          ? '自动（启动/卡顿时测速）'
           : '自动：${CdnNodeStore.labelOf(autoHost) ?? autoHost}';
     }
     final host = customCDNUrl;

@@ -150,15 +150,39 @@ class _AboutPageState extends State<AboutPage> {
           ),
           ListTile(
             title: Text(
-              '''
-Build Time: ${DateFormatUtils.format(BuildConfig.buildTime, format: DateFormatUtils.longFormatDs)}
-Commit Hash: ${BuildConfig.commitHash}''',
+              'Build Time: ${DateFormatUtils.format(BuildConfig.buildTime, format: DateFormatUtils.longFormatDs)}',
               style: const TextStyle(fontSize: 14),
             ),
             leading: const Icon(Icons.info_outline),
-            onTap: () => PageUtils.launchURL(
-              '${Constants.sourceCodeUrl}/commit/${BuildConfig.commitHash}',
+            onTap: () => Utils.copyText(
+              DateFormatUtils.format(
+                BuildConfig.buildTime,
+                format: DateFormatUtils.longFormatDs,
+              ),
             ),
+            onLongPress: () => Utils.copyText(
+              DateFormatUtils.format(
+                BuildConfig.buildTime,
+                format: DateFormatUtils.longFormatDs,
+              ),
+            ),
+          ),
+          ListTile(
+            title: const Text(
+              'Commit Hash: ${BuildConfig.commitHash}',
+              style: TextStyle(fontSize: 14),
+            ),
+            leading: const Icon(Icons.commit_outlined),
+            onTap: () {
+              if (BuildConfig.commitHash == 'N/A' ||
+                  BuildConfig.commitHash.isEmpty) {
+                Utils.copyText(BuildConfig.commitHash);
+                return;
+              }
+              PageUtils.launchURL(
+                '${Constants.sourceCodeUrl}/commit/${BuildConfig.commitHash}',
+              );
+            },
             onLongPress: () => Utils.copyText(BuildConfig.commitHash),
             onSecondaryTap: PlatformUtils.isMobile
                 ? null
