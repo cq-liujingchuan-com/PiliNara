@@ -174,6 +174,7 @@ abstract final class Update {
   /// 附件先探一遍线路：直连 release 附件在国内常常只有几十 KB/s，
   /// 镜像通了就换成镜像地址，全不通才用原始 GitHub 地址。
   static Future<void> _openAsset(String url) async {
+    SmartDialog.showToast('正在检测下载线路…');
     final real = await UpdateMirror.pickAsset(url);
     if (kDebugMode) debugPrint('download: $real');
     await PageUtils.launchURL(real);
