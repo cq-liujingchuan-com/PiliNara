@@ -26,6 +26,13 @@ class _VerticalFeedPageState extends State<VerticalFeedPage> {
   /// 兜底翻页用的按下点：PageView 没吃到竖滑手势时，由页面自己翻页
   Offset? _downPosition;
   int _downPage = 0;
+  DateTime? _downTime;
+
+  /// 当前有几根手指按在屏幕上：到 2 就锁翻页
+  int _pointerCount = 0;
+
+  /// 这一轮手势里出现过双指：兜底翻页一律不认，全部松手才复位
+  bool _multiTouch = false;
 
   @override
   void initState() {
@@ -42,17 +49,56 @@ class _VerticalFeedPageState extends State<VerticalFeedPage> {
   }
 
   void _onPointerDown(PointerDownEvent event) {
+    _pointerCount++;
+    if (_pointerCount > 1) {
+      // 第二根手指一落下就断掉翻页手势。缩放和上下翻页在同一个手势竞技场
+      // 里抢，等手指动了再判就晚了：两指只要稍微朝一个方向偏，翻页会先
+      // 够到 slop 直接判赢，这次放大就整个被吃掉——表现就是「双指放大很
+      // 大概率变成上滑/下滑」。
+      if (!_multiTouch) {
+        _multiTouch = true;
+        _downPosition = null;
+        _downTime = null;
+        controller.multiTouchLock.value = true;
+      }
+      return;
+    }
     _downPosition = event.position;
+    _downTime = DateTime.now();
     _downPage = controller.pageOfPageView;
   }
 
   void _onPointerUp(PointerUpEvent event) {
+    _pointerCount = _pointerCount > 0 ? _pointerCount - 1 : 0;
+    // 还有手指按着就先不结算：双指抬起一根只是缩放手势的中间态
+    if (_pointerCount > 0) return;
+    _settleGesture(event.position);
+  }
+
+  void _onPointerCancel(PointerCancelEvent event) {
+    _pointerCount = 0;
+    _settleGesture(null);
+  }
+
+  /// 全部手指离开屏幕后结算兜底翻页
+  void _settleGesture(Offset? up) {
+    final multi = _multiTouch;
+    _multiTouch = false;
+    if (multi) controller.multiTouchLock.value = false;
     final down = _downPosition;
+    final downTime = _downTime;
     _downPosition = null;
-    if (down == null) return;
-    final delta = event.position - down;
-    // 只认明确的竖向滑动，避免和单击/双击、进度条拖动打架
-    if (delta.dy.abs() < 48 || delta.dy.abs() < delta.dx.abs() * 1.5) return;
+    _downTime = null;
+    // 双指过的手势、被取消的手势，一律不翻页
+    if (multi || up == null || down == null || downTime == null) return;
+    // 只认「单指 + 快 + 明确竖直」的甩动。原来 48px 太松，手指落下去
+    // 轻轻一蹭就够阈值，翻页看着就「太灵敏」；慢拖交给 PageView 自己跟手。
+    if (DateTime.now().difference(downTime) >
+        const Duration(milliseconds: 400)) {
+      return;
+    }
+    final delta = up - down;
+    if (delta.dy.abs() < 72 || delta.dy.abs() < delta.dx.abs() * 1.5) return;
     // PageView 自己已经翻过页了就不再插手
     if (controller.pageOfPageView != _downPage) return;
     controller.flingPage(delta.dy < 0 ? 1 : -1);
@@ -79,14 +125,23 @@ class _VerticalFeedPageState extends State<VerticalFeedPage> {
             Listener(
               onPointerDown: _onPointerDown,
               onPointerUp: _onPointerUp,
-              child: PageView.builder(
-                controller: controller.pageController,
-                scrollDirection: Axis.vertical,
-                onPageChanged: controller.onPageChanged,
-                itemCount: controller.videos.length,
-                itemBuilder: (context, index) => _FeedItemPage(
-                  controller: controller,
-                  index: index,
+              onPointerCancel: _onPointerCancel,
+              // 单独包一层只订阅「双指锁」：别的状态变化不该重建 PageView，
+              // 重建会把正在进行的拖拽一起丢掉
+              child: Obx(
+                () => PageView.builder(
+                  controller: controller.pageController,
+                  scrollDirection: Axis.vertical,
+                  // 双指按住期间禁止翻页，缩放才能稳稳拿到手势
+                  physics: controller.multiTouchLock.value
+                      ? const NeverScrollableScrollPhysics()
+                      : const PageScrollPhysics(),
+                  onPageChanged: controller.onPageChanged,
+                  itemCount: controller.videos.length,
+                  itemBuilder: (context, index) => _FeedItemPage(
+                    controller: controller,
+                    index: index,
+                  ),
                 ),
               ),
             ),
@@ -234,7 +289,6 @@ class _FeedItemPage extends StatelessWidget {
           controller.setLongPressSpeed(true);
         },
         onLongPressEnd: (_) {
-          if (!active) return;
           controller.setLongPressSpeed(false);
         },
         // 双指放大/缩小：单指留给 PageView 翻页，两指才缩放
@@ -253,93 +307,29 @@ class _FeedItemPage extends StatelessWidget {
           if (!active) return;
           controller.endZoom();
         },
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            // 上视频下信息：横屏视频按截图在上半屏留黑边，竖屏视频多占一点
-            final videoHeight = constraints.maxHeight *
-                (video.isVertical == true ? 0.7 : 0.46);
-            return Column(
-              children: [
-                SizedBox(
-                  height: videoHeight,
-                  // 放大只放大画面本身：进度条、信息栏、底部操作栏都不跟着动
-                  child: ClipRect(
-                    child: Obx(() {
-                      final zoom = controller.zoomScale.value;
-                      return Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          Transform.scale(
-                            scale: zoom,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                _cover(video),
-                                // 播放器还没切到这条视频时先留封面，
-                                // 别让上一条的画面顶着
-                                if (active && controller.isPlayerOnVideo(index))
-                                  _playerLayer(),
-                                if (active)
-                                  LayoutBuilder(
-                                    builder: (context, box) => _danmakuLayer(
-                                      context,
-                                      video,
-                                      box.biggest,
-                                    ),
-                                  ),
-                                if (active) _bufferingIndicator(),
-                                if (active) _pausedIndicator(),
-                                if (active) _errorOverlay(),
-                              ],
-                            ),
-                          ),
-                          if (zoom > 1.01)
-                            Align(
-                              alignment: Alignment.bottomLeft,
-                              child: Padding(
-                                padding: const EdgeInsets.only(
-                                  left: 10,
-                                  bottom: 8,
-                                ),
-                                child: GestureDetector(
-                                  onTap: () {
-                                    feedBack();
-                                    controller.resetZoom();
-                                  },
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 3,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: Colors.black54,
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: Text(
-                                      '×${zoom.toStringAsFixed(1)} · 点此恢复',
-                                      style: const TextStyle(
-                                        fontSize: 10,
-                                        color: Colors.white70,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      );
-                    }),
-                  ),
-                ),
-                _ControlBar(controller: controller, active: active),
-                Expanded(
-                  child: IgnorePointer(
-                    ignoring: !visible || !active,
-                    child: AnimatedOpacity(
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOut,
-                      opacity: visible ? 1 : 0,
-                      child: Row(
+        // 竖屏流是一整块画面：视频铺满全屏，进度条 / 信息栏 / 互动栏 /
+        // 底部栏全部「浮」在画面上（平面叠），不是先把视频挤到上面去
+        // （上下叠）。单击让这些浮层整体淡出，只剩画面本身。
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            _videoLayer(video, active),
+            // 上下两条渐变：白字压在亮画面上也看得清
+            if (visible) const IgnorePointer(child: _Scrim()),
+            AnimatedOpacity(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOut,
+              opacity: visible ? 1 : 0,
+              child: IgnorePointer(
+                ignoring: !visible || !active,
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _ControlBar(controller: controller, active: active),
+                      Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
                           Expanded(
@@ -363,17 +353,82 @@ class _FeedItemPage extends StatelessWidget {
                           ),
                         ],
                       ),
-                    ),
+                      _BottomBar(
+                        controller: controller,
+                        video: video,
+                        active: active,
+                      ),
+                    ],
                   ),
                 ),
-                _BottomBar(
-                  controller: controller,
-                  video: video,
-                  active: active,
+              ),
+            ),
+            _zoomBadge(context),
+          ],
+        ),
+      );
+    });
+  }
+
+  /// 视频层：铺满整屏，画面自己居中留黑边（contain）。
+  /// 放大只放大这一层，浮在上面的控件原地不动。
+  Widget _videoLayer(FeedVideo video, bool active) {
+    return ClipRect(
+      child: Obx(() {
+        final zoom = controller.zoomScale.value;
+        return Transform.scale(
+          scale: zoom,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _cover(video),
+              // 播放器还没切到这条视频时先留封面，
+              // 别让上一条的画面顶着
+              if (active && controller.isPlayerOnVideo(index)) _playerLayer(),
+              if (active)
+                LayoutBuilder(
+                  builder: (context, box) =>
+                      _danmakuLayer(context, video, box.biggest),
                 ),
-              ],
-            );
-          },
+              if (active) _bufferingIndicator(),
+              if (active) _pausedIndicator(),
+              if (active) _errorOverlay(),
+            ],
+          ),
+        );
+      }),
+    );
+  }
+
+  /// 放大后的角标：贴左侧，避开顶部按钮和底部信息栏
+  Widget _zoomBadge(BuildContext context) {
+    return Obx(() {
+      final zoom = controller.zoomScale.value;
+      if (zoom <= 1.01) return const SizedBox.shrink();
+      return Align(
+        alignment: Alignment.topLeft,
+        child: Padding(
+          padding: EdgeInsets.only(
+            left: 12,
+            top: MediaQuery.viewPaddingOf(context).top + 52,
+          ),
+          child: GestureDetector(
+            onTap: () {
+              feedBack();
+              controller.resetZoom();
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                '×${zoom.toStringAsFixed(1)} · 点此恢复',
+                style: const TextStyle(fontSize: 10, color: Colors.white70),
+              ),
+            ),
+          ),
         ),
       );
     });
@@ -386,7 +441,8 @@ class _FeedItemPage extends StatelessWidget {
         src: video.cover,
         width: double.infinity,
         height: double.infinity,
-        // 改成上下分栏后视频区不再铺满全屏，cover 会切掉画面，改用整幅显示
+        // 视频层铺满整屏，横屏视频本来就会上下留黑边：cover 会切掉画面，
+        // 用整幅显示，浮层压在黑边和画面上都好看
         fit: BoxFit.contain,
       ),
     );
@@ -423,7 +479,7 @@ class _FeedItemPage extends StatelessWidget {
           playerController: player,
           isFullScreen: true,
           isFileSource: false,
-          // 视频缩在上半屏后，弹幕轨道也要按视频区高度排，别按整屏算
+          // 视频层铺满整屏，弹幕轨道按整屏尺寸排
           size: size,
         ),
       );
@@ -481,7 +537,8 @@ class _FeedItemPage extends StatelessWidget {
       if (message == null || message.isEmpty) return const SizedBox.shrink();
       // 只是一条可点的提示，不再盖一块黑底方框糊住画面
       return Align(
-        alignment: const Alignment(0, 0.62),
+        // 往上挪一点：底部现在压着信息栏和互动栏
+        alignment: const Alignment(0, 0.15),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: controller.retry,
@@ -501,6 +558,32 @@ class _FeedItemPage extends StatelessWidget {
         ),
       );
     });
+  }
+}
+
+/// 上下两条渐变遮罩：视频铺满整屏后，顶栏和底部信息栏直接压在画面上，
+/// 靠它保证白字在亮画面上也看得清，同时不挡手势（整块忽略指针）。
+class _Scrim extends StatelessWidget {
+  const _Scrim();
+
+  @override
+  Widget build(BuildContext context) {
+    return const DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          // 顶栏、中间透明、底部信息栏三段：中间留干净画面
+          colors: [
+            Color(0x8C000000),
+            Color(0x00000000),
+            Color(0x00000000),
+            Color(0xB3000000),
+          ],
+          stops: [0, 0.16, 0.42, 1],
+        ),
+      ),
+    );
   }
 }
 
@@ -528,8 +611,8 @@ class _VideoSurface extends StatelessWidget {
         final double height;
         final double width;
         if (rect == null || rect.width <= 1 || rect.height <= 1) {
-          final ratio = videoFit.aspectRatio ??
-              (player.isVertical ? 9 / 16 : 16 / 9);
+          final ratio =
+              videoFit.aspectRatio ?? (player.isVertical ? 9 / 16 : 16 / 9);
           height = 1080;
           width = height * ratio;
         } else {
@@ -641,7 +724,6 @@ class _ActionRail extends StatelessWidget {
       ),
     );
   }
-
 }
 
 class _RailButton extends StatelessWidget {

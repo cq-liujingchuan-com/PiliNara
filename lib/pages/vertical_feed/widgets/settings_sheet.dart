@@ -4,7 +4,8 @@ import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 竖屏设置：只放竖屏流里真的用得上的两项——弹幕开关和画质。
+/// 竖屏设置：画质、倍速、画面比例、换一批。
+/// 弹幕开关不在这里——底部操作栏已经有一个常驻的，两处重复反而容易点错。
 /// 面板跟着竖屏流走深色，避免弹出一块亮色底晃眼。
 class VerticalFeedSettingsSheet extends StatelessWidget {
   const VerticalFeedSettingsSheet({super.key, required this.controller});
@@ -48,8 +49,6 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
                   ),
                 ),
               ),
-              _danmakuTile(),
-              const Divider(height: 1, indent: 20, endIndent: 20),
               const Padding(
                 padding: EdgeInsets.fromLTRB(20, 12, 20, 2),
                 child: Text(
@@ -74,19 +73,6 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _danmakuTile() {
-    final player = controller.plPlayerController;
-    return Obx(
-      () => SwitchListTile(
-        dense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-        title: const Text('弹幕', style: TextStyle(fontSize: 14)),
-        value: player.enableShowDanmaku.value,
-        onChanged: (_) => controller.toggleDanmaku(),
       ),
     );
   }

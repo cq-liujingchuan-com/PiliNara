@@ -47,6 +47,11 @@ class VerticalFeedController extends GetxController {
   /// 界面（下方信息栏 + 右侧互动栏）是否可见：单击画面切换
   final RxBool overlayVisible = RxBool(true);
 
+  /// 双指按住时临时关掉 PageView 的翻页手势。
+  /// 缩放和上下翻页同处一个手势竞技场，不锁的话两指稍微往一个方向偏，
+  /// 翻页会先抢到判定，直接把放大吃掉。
+  final RxBool multiTouchLock = RxBool(false);
+
   /// 双指放大倍率：1.0＝原样，画面缩放不带动进度条和信息栏
   final RxDouble zoomScale = 1.0.obs;
   static const double maxZoom = 3;
