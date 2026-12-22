@@ -9,21 +9,9 @@ on:
         default: ""
         type: string
       runs-on:
-        description: "运行 runner 的标签；留空用 macos-26，自托管 Mac 填 self-hosted-mac"
+        description: "运行 runner 的标签；默认 self-hosted-mac"
         required: false
-        default: ""
-        type: string
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "发布 tag（如 v2.3.0）。填了就在构建完成后按该 tag 建 Release 并上传 ipa；留空只构建、不发布"
-        required: false
-        default: ""
-        type: string
-      runs-on:
-        description: "运行 runner 的标签；留空用 macos-26，自托管 Mac 填 self-hosted-mac"
-        required: false
-        default: ""
+        default: "self-hosted-mac"
         type: string
 
 permissions:
@@ -32,7 +20,7 @@ permissions:
 jobs:
   build-macos-app:
     name: Release IOS
-    runs-on: ${{ inputs.runs-on || 'macos-26' }}
+    runs-on: ${{ inputs.runs-on || 'self-hosted-mac' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -219,6 +207,37 @@ jobs:
           find Payload/Runner.app/Frameworks -type d -name "*.framework" -exec codesign --force --sign - --preserve-metadata=identifier,entitlements {} \;
           zip -r9 PiliNara_ios_${{env.version}}.ipa Payload/runner.app
 
+      - name: Prepare release notes
+        # Release 正文从 CHANGELOG.md 里抽对应版本的段落；抽不到就退回一条带提交号的说明
+        if: ${{ inputs.tag != '' }}
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          awk -v ver="$version" '
+            /^## / {
+              if (insec) exit
+              line=$0
+              sub(/^##[[:space:]]+/, "", line)
+              sub(/^\[/, "", line)
+              if (index(line, ver) == 1) {
+                rest = substr(line, length(ver) + 1)
+                if (rest == "" || rest ~ /^[^0-9.]/) { insec=1; next }
+              }
+            }
+            insec { print }
+          ' CHANGELOG.md > release_body.md || true
+          # 去掉首尾空行
+          sed -i '' -e '/./,$!d' release_body.md 2>/dev/null || true
+          if ! grep -q '[^[:space:]]' release_body.md 2>/dev/null; then
+            printf '自动构建自 `%s`\n' "$GITHUB_SHA" > release_body.md
+            echo '::warning::CHANGELOG.md 中没有找到版本 '"$version"' 的段落，使用默认说明'
+          fi
+          echo "release_body.md 行数：$(wc -l < release_body.md)"
+          head -5 release_body.md
+
       - name: Export local CA for node
         # 自托管 Mac 的 node 只认自带根证书：机器上若装了 TLS 拦截代理/企业 CA，
         # action-gh-release 会报 unable to get local issuer certificate。
@@ -240,8 +259,36 @@ jobs:
           openssl s_client -connect api.github.com:443 -servername api.github.com </dev/null 2>/dev/null | head -40 || true
           echo '::endgroup::'
 
+      - name: Clean old release assets
+        # 同一个版本重复发布时，旧 ipa 文件名可能带不同的构建号，先清掉避免 Release 页面堆多个包
+        if: ${{ inputs.tag != '' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
+          rid=$(curl -fsS "${auth[@]}" "$API/releases/tags/$TAG" | \
+            python3 -c "import json,sys;print(json.load(sys.stdin).get('id',''))" || true)
+          if [ -z "$rid" ]; then
+            echo "release $TAG 尚不存在，跳过清理"
+            exit 0
+          fi
+          curl -fsS "${auth[@]}" "$API/releases/$rid/assets?per_page=100" | python3 -c "
+          import json, sys
+          for a in json.load(sys.stdin):
+              if a['name'].lower().endswith('.ipa'):
+                  print(a['id'], a['name'])
+          " | while read -r aid name; do
+            echo "删除旧附件 $name ($aid)"
+            curl -fsS -X DELETE "${auth[@]}" "$API/releases/assets/$aid" > /dev/null
+          done
+
       - name: Release
-        # 被 build.yml workflow_call 调用与直接 workflow_dispatch 时，inputs 上下文都可用
+        # 由 build.yml 调用时 inputs 上下文可用；tag 由调用方按 pubspec 版本或手动输入确定
         if: ${{ inputs.tag != '' }}
         id: ghrelease
         uses: softprops/action-gh-release@v3
@@ -252,6 +299,7 @@ jobs:
         with:
           tag_name: ${{ inputs.tag }}
           name: ${{ inputs.tag }}
+          body_path: release_body.md
           target_commitish: ${{ github.sha }}
           files: |
             PiliNara_ios_*.ipa
@@ -270,19 +318,36 @@ jobs:
           jget() { python3 -c "import json,sys;d=json.load(sys.stdin);print(d.get('id') or '')"; }
           rid=$(curl -sS "${auth[@]}" "$API/releases/tags/$TAG" | jget)
           if [ -z "$rid" ]; then
-            rid=$(curl -sS -X POST "${auth[@]}" \
-              -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"target_commitish\":\"$GITHUB_SHA\"}" \
-              "$API/releases" | jget)
+            payload=$(TAG="$TAG" SHA="$GITHUB_SHA" python3 - <<'PY'
+          import json, os
+          try:
+              body = open('release_body.md', encoding='utf-8').read().strip()
+          except OSError:
+              body = ''
+          print(json.dumps({
+              'tag_name': os.environ['TAG'],
+              'name': os.environ['TAG'],
+              'body': body,
+              'target_commitish': os.environ['SHA'],
+          }))
+          PY
+            )
+            rid=$(curl -sS -X POST "${auth[@]}" -H 'Content-Type: application/json' \
+              -d "$payload" "$API/releases" | jget)
           fi
           test -n "$rid"
           echo "release id=$rid"
+          # 先清掉该 release 下已有的 ipa，避免同一版本留下多个构建产物
+          curl -sS "${auth[@]}" "$API/releases/$rid/assets?per_page=100" | python3 -c "
+          import json, sys
+          for a in json.load(sys.stdin):
+              if a['name'].lower().endswith('.ipa'):
+                  print(a['id'])
+          " | while read -r old; do
+            [ -n "$old" ] && curl -sS -X DELETE "${auth[@]}" "$API/releases/assets/$old" > /dev/null
+          done
           for f in PiliNara_ios_*.ipa; do
             name=$(basename "$f")
-            aid=$(curl -sS "${auth[@]}" "$API/releases/$rid/assets?per_page=100" | \
-              python3 -c "import json,sys;print(next((str(a['id']) for a in json.load(sys.stdin) if a['name']==sys.argv[1]),''))" "$name")
-            if [ -n "$aid" ]; then
-              curl -sS -X DELETE "${auth[@]}" "$API/releases/assets/$aid" > /dev/null
-            fi
             curl -sS -X POST "${auth[@]}" -H 'Content-Type: application/octet-stream' \
               --data-binary @"$f" \
               "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/$rid/assets?name=$name" > /dev/null
