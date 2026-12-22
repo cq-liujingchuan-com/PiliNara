@@ -363,7 +363,8 @@ class VerticalFeedController extends GetxController {
   /// 高能进度条：和视频页完全同一套数据来源（官方 bvc 优先，再退回弹幕密度）
   Future<void> _loadDmTrend(FeedVideo video, int durationMs) async {
     final token = ++_dmTrendToken;
-    dmTrend.clear();
+    // 别用 clear()：上游若是定长列表，clear() 会直接抛异常；换一个新列表最稳
+    dmTrend.value = <double>[];
     final cid = video.cid;
     if (_closed || cid == null || cid <= 0) return;
     final source = plPlayerController.dmChartSource;
@@ -416,7 +417,7 @@ class VerticalFeedController extends GetxController {
     if (index == currentIndex.value) return;
     currentIndex.value = index;
     itemError.value = null;
-    dmTrend.clear();
+    dmTrend.value = <double>[];
     unawaited(play(index));
     // 快到底部时续拉，保持「一直能往下滑」
     if (index >= videos.length - 3 && !end.value) {
