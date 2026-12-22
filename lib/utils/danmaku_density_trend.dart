@@ -223,7 +223,9 @@ abstract final class DanmakuDensityTrend {
     required int durationMs,
     required double densityWindowMs,
   }) {
-    final result = List<double>.filled(pointCount, 0.0);
+    // 必须可增长：调用方会把结果塞进 RxList 再 clear()/重赋值，
+    // 定长列表 clear() 会抛「Cannot change the length of a fixed-length list」。
+    final result = List<double>.filled(pointCount, 0.0, growable: true);
     final sigma = densityWindowMs / 3.0;
     final range = 3.0 * sigma;
     final twoSigmaSq = 2.0 * sigma * sigma;
@@ -255,7 +257,7 @@ abstract final class DanmakuDensityTrend {
   }
 
   static List<double> _smoothGaussian(List<double> data) {
-    final smoothed = List<double>.filled(data.length, 0.0);
+    final smoothed = List<double>.filled(data.length, 0.0, growable: true);
     smoothed[0] = data[0];
     smoothed[data.length - 1] = data[data.length - 1];
     for (var i = 1; i < data.length - 1; i++) {
