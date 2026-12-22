@@ -18,9 +18,12 @@ abstract final class Update {
   static Future<void> checkUpdate([bool isAuto = true]) async {
     if (kDebugMode) return;
     SmartDialog.dismiss();
+    // 手动检查时网络慢、要等直连和镜像逐个超时，先给个转圈，别让按钮像没反应
+    if (!isAuto) SmartDialog.showLoading(msg: '检查更新中');
     try {
       // 直连优先、镜像兜底，见 UpdateMirror
       final res = await UpdateMirror.getReleases();
+      await SmartDialog.dismiss();
       if (res.data is Map || res.data.isEmpty) {
         if (!isAuto) {
           SmartDialog.showToast('检查更新失败，GitHub接口未返回数据，请检查网络');
@@ -38,9 +41,7 @@ abstract final class Update {
         }
         return;
       }
-      final int latest =
-          DateTime.parse(data['created_at']).millisecondsSinceEpoch ~/ 1000;
-      if (BuildConfig.buildTime >= latest) {
+      if (!_hasUpdate(data)) {
         if (!isAuto) {
           SmartDialog.showToast('已是最新版本');
         }
@@ -131,8 +132,50 @@ abstract final class Update {
         );
       }
     } catch (e) {
+      await SmartDialog.dismiss();
       if (kDebugMode) debugPrint('failed to check update: $e');
+      // getReleases 全部线路失败会抛异常；以前这里静默吞掉，手动点检查更新
+      // 遇到断网/镜像全挂时界面毫无反应，用户只会以为按钮坏了
+      if (!isAuto) {
+        SmartDialog.showToast('检查更新失败，请检查网络后重试');
+      }
     }
+  }
+
+  /// 是否有新版本：优先按版本号比较（release 的 tag_name 对 pubspec 的 version）。
+  /// 不能拿 release 的 created_at 跟构建时间比：release 总是在安装包构建完成
+  /// 之后才创建，等于装了最新版也永远提示「发现新版本」。
+  /// 版本号解析不出来（如本地构建的 SNAPSHOT）才退回构建时间兜底。
+  static bool _hasUpdate(Map data) {
+    final latest = _parseVersion(data['tag_name']?.toString());
+    final current = _parseVersion(BuildConfig.versionName);
+    if (latest != null && current != null) {
+      return _compareVersion(latest, current) > 0;
+    }
+    final createdAt = DateTime.tryParse('${data['created_at']}');
+    if (createdAt == null) return false;
+    return BuildConfig.buildTime < createdAt.millisecondsSinceEpoch ~/ 1000;
+  }
+
+  /// 'v2.3.3' / '2.3.3' / '2.3.3-beta.1' → [2, 3, 3]；解析失败返回 null
+  static List<int>? _parseVersion(String? raw) {
+    if (raw == null) return null;
+    final match = RegExp(r'(\d+)(?:\.(\d+))?(?:\.(\d+))?').firstMatch(raw);
+    if (match == null) return null;
+    return [
+      int.parse(match.group(1)!),
+      int.tryParse(match.group(2) ?? '') ?? 0,
+      int.tryParse(match.group(3) ?? '') ?? 0,
+    ];
+  }
+
+  /// a 比 b 新返回正数，相同返回 0
+  static int _compareVersion(List<int> a, List<int> b) {
+    for (var i = 0; i < 3; i++) {
+      final diff = a[i] - b[i];
+      if (diff != 0) return diff;
+    }
+    return 0;
   }
 
   // 下载适用于当前系统的安装包

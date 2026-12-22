@@ -131,6 +131,12 @@ class VerticalFeedController extends GetxController {
     portraitUpMode();
     hideSystemBar();
     _prevOnNeedsPlayerInit = plPlayerController.onNeedsPlayerInit;
+    // 两种入口都接管 onNeedsPlayerInit：竖屏流期间后台自动只听恢复等
+    // 重初始化请求应该重拉「当前正在看的这条」，而不是底下视频页那条
+    plPlayerController.onNeedsPlayerInit = _onPlayerNeedsInit;
+    // 播完自动切下一条：从播放器进来时首条不经过 _startPlay，
+    // 这里也要挂上监听，否则第一条播完不会自动翻页
+    _installAutoNextHook();
     if (_fromPlayer) {
       // 播放器里已经是这条视频：只接管画面，进度一个字节都不动。
       // 视频页被覆盖时会自己暂停（didPushNext），这里按进入前的状态续上。
@@ -138,14 +144,19 @@ class VerticalFeedController extends GetxController {
       final resume = args is Map && args['resume'] == true;
       if (resume) {
         Future<void>.delayed(const Duration(milliseconds: 80), () {
-          if (!_closed) unawaited(plPlayerController.play());
+          // 80ms 内用户已经滑走/退出的话就别再拉起旧源了
+          if (!_closed &&
+              currentIndex.value == 0 &&
+              !_switchedAway &&
+              !plPlayerController.playerStatus.isPlaying) {
+            unawaited(plPlayerController.play());
+          }
         });
       }
       // 只补后续推荐用来继续下滑，当前这条不重新取流
       unawaited(loadMore());
       return;
     }
-    plPlayerController.onNeedsPlayerInit = _onPlayerNeedsInit;
     unawaited(loadMore(initial: true));
   }
 
@@ -153,8 +164,13 @@ class VerticalFeedController extends GetxController {
   void onClose() {
     _closed = true;
     _playToken++;
+    _dmTrendToken++;
+    _cancelStallWatchdog();
     _autoNextDebounce?.cancel();
+    _autoNextDebounce = null;
     plPlayerController.removeStatusLister(_onPlayerStatus);
+    // 恢复下层页面挂的回调（两种入口都改过它，必须都还原）
+    plPlayerController.onNeedsPlayerInit = _prevOnNeedsPlayerInit;
     if (_fromPlayer) {
       // 播放器本来属于常规视频页：正常退出时什么都不动，
       // 不暂停、不 dispose，进度和播放状态原样留在播放器里。
@@ -165,12 +181,16 @@ class VerticalFeedController extends GetxController {
         if (prev != null) unawaited(prev());
       }
       _restoreSystemUi();
+      // 构造时 getInstance() 加过一次引用，这里必须还回去：
+      // 以前 fromPlayer 分支直接 return，引用计数只增不减，退出视频页时
+      // 播放器永远等不到归零，mpv 实例和音频会话就一直泄漏着
+      PlPlayerController.updatePlayCount();
+      engage.onClose();
       pageController.dispose();
       super.onClose();
       return;
     }
     unawaited(plPlayerController.pause());
-    plPlayerController.onNeedsPlayerInit = _prevOnNeedsPlayerInit;
     final prev = _prevOnNeedsPlayerInit;
     if (prev != null) {
       // 让下层（可能存在的）常规视频页把播放恢复到自己的视频
@@ -178,6 +198,7 @@ class VerticalFeedController extends GetxController {
     }
     PlPlayerController.updatePlayCount();
     _restoreSystemUi();
+    engage.onClose();
     pageController.dispose();
     super.onClose();
   }
@@ -289,7 +310,10 @@ class VerticalFeedController extends GetxController {
     if (_fromPlayer) _switchedAway = true;
     final bvid = video.bvid;
     if (bvid == null) return;
-    if (video.upAvatar == null) unawaited(_loadUpAvatar(video));
+    // cid 未知时下面本来就要拉详情补头像/评论数，别再多打一次重复的详情请求
+    if (video.upAvatar == null && (video.cid ?? 0) > 0) {
+      unawaited(_loadUpAvatar(video));
+    }
     final token = ++_playToken;
     itemError.value = null;
     switching.value = true;
@@ -467,30 +491,42 @@ class VerticalFeedController extends GetxController {
     if (status == PlayerStatus.completed) {
       if (_autoNextArmed) return;
       _autoNextArmed = true;
+      // 记住是哪一条播完的：300ms 内用户可能已经手动滑到别处，
+      // 到点必须核对，否则会按新页再 +1 把下一条直接跳过
+      final completedIndex = currentIndex.value;
       _autoNextDebounce?.cancel();
       _autoNextDebounce = Timer(const Duration(milliseconds: 300), () {
         _autoNextDebounce = null;
-        if (_closed) return;
-        final next = currentIndex.value + 1;
-        if (next >= videos.length) {
-          // 已经是最后一条：先续拉，拉到了会在列表尾部补上（用户可手动滑过去）
-          unawaited(loadMore());
-          return;
-        }
-        if (pageController.hasClients) {
-          unawaited(
-            pageController.animateToPage(
-              next,
-              duration: const Duration(milliseconds: 260),
-              curve: Curves.easeOut,
-            ),
-          );
-        }
+        if (_closed || currentIndex.value != completedIndex) return;
+        unawaited(_advanceAfterCompleted(completedIndex));
       });
       return;
     }
     // 回到非 completed：重新上膛，让下一条播完还能继续触发
     _autoNextArmed = false;
+    // 用户已续播/重播（playing 回来）：取消还没执行的自动翻页。
+    // 只认 playing：mpv 播完时会先发 paused 再发 completed，不能误取消
+    if (status == PlayerStatus.playing) {
+      _autoNextDebounce?.cancel();
+      _autoNextDebounce = null;
+    }
+  }
+
+  /// 自动切到下一条：已是最后一条时先续拉一批，拉到了再翻
+  Future<void> _advanceAfterCompleted(int completedIndex) async {
+    var next = completedIndex + 1;
+    if (next >= videos.length) {
+      await loadMore();
+      if (_closed || currentIndex.value != completedIndex) return;
+      next = completedIndex + 1;
+      if (next >= videos.length) return;
+    }
+    if (!pageController.hasClients) return;
+    await pageController.animateToPage(
+      next,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOut,
+    );
   }
 
   /// 推荐流卡片没有 UP 头像，补一次详情接口；失败就继续用首字母兜底
@@ -578,6 +614,9 @@ class VerticalFeedController extends GetxController {
     final bvid = video.bvid;
     if (bvid == null || bvid.isEmpty) return;
     if (_urlCache.containsKey(bvid) || !_prefetchingUrl.add(bvid)) return;
+    // 记下发起预取时的画质：请求期间用户切了画质的话，这份地址已经过期，
+    // 不能再塞进缓存（play() 清过缓存也挡不住在途的这次写入）
+    final qa = manualQa;
     try {
       var cid = video.cid;
       if (cid == null || cid <= 0) {
@@ -604,11 +643,11 @@ class VerticalFeedController extends GetxController {
       final res = await VideoHttp.videoUrl(
         bvid: bvid,
         cid: cid,
-        qn: manualQa ?? Pref.defaultVideoQa,
+        qn: qa ?? Pref.defaultVideoQa,
         tryLook: !Accounts.main.isLogin,
         videoType: VideoType.ugc,
       );
-      if (_closed || _urlCache.length > 8) return;
+      if (_closed || qa != manualQa || _urlCache.length > 8) return;
       if (res case Success(:final response)) {
         _urlCache[bvid] = (cid: cid, data: response, at: DateTime.now());
       }
@@ -688,6 +727,17 @@ class VerticalFeedController extends GetxController {
   }
 
   void onRefresh() {
+    // 作废在途的取流/自动翻页：换一批之后旧请求回来不能再把旧视频起播
+    _playToken++;
+    _cancelStallWatchdog();
+    _stallRetries = 0;
+    _autoNextDebounce?.cancel();
+    _autoNextDebounce = null;
+    _urlCache.clear();
+    _prefetchingUrl.clear();
+    switching.value = false;
+    itemError.value = null;
+    dmTrend.value = <double>[];
     _page = 0;
     _emptyStreak = 0;
     end.value = false;
@@ -706,6 +756,11 @@ class VerticalFeedController extends GetxController {
       }
       unawaited(loadMore());
       return;
+    }
+    // 先归位再清空：PageView 会随列表清空被移除重建，不归位的话
+    // 重建后还停在上一次的页码，currentIndex 却是 0，画面和播放对不上
+    if (pageController.hasClients) {
+      pageController.jumpToPage(0);
     }
     videos.clear();
     loadMore(initial: true);
@@ -839,19 +894,28 @@ class VerticalFeedController extends GetxController {
   Future<void> onFollow() async {
     final video = currentVideo;
     final mid = video?.upMid;
-    if (video == null || mid == null) return;
+    if (video == null || mid == null || mid <= 0) {
+      SmartDialog.showToast('UP 信息尚未就绪');
+      return;
+    }
     if (!Accounts.main.isLogin) {
       SmartDialog.showToast('账号未登录');
       return;
     }
-    final res = await VideoHttp.relationMod(mid: mid, act: 1, reSrc: 11);
+    // 已关注再点就是取消关注（act: 2），不能重复调 act: 1 还提示「已关注」
+    final unfollow = video.isFollowed;
+    final res = await VideoHttp.relationMod(
+      mid: mid,
+      act: unfollow ? 2 : 1,
+      reSrc: 11,
+    );
     switch (res) {
       case Success():
-        video.isFollowed = true;
+        video.isFollowed = !unfollow;
         videos.refresh();
-        SmartDialog.showToast('已关注');
+        SmartDialog.showToast(unfollow ? '已取消关注' : '已关注');
       case Error(:final errMsg):
-        SmartDialog.showToast(errMsg ?? '关注失败');
+        SmartDialog.showToast(errMsg ?? (unfollow ? '取消关注失败' : '关注失败'));
       default:
         break;
     }
@@ -876,20 +940,30 @@ class VerticalFeedController extends GetxController {
     Get.toNamed('/member?mid=$mid');
   }
 
-  void openVideoPage() {
+  Future<void> openVideoPage() async {
     final video = currentVideo;
     final cid = video?.cid;
     if (video == null || cid == null) {
       SmartDialog.showToast('视频信息尚未就绪');
       return;
     }
-    PageUtils.toVideoPage(
+    await PageUtils.toVideoPage(
       aid: video.aid,
       bvid: video.bvid,
       cid: cid,
       cover: video.cover,
       title: video.title,
-      isVertical: true,
+      // 按这条视频的真实方向传：以前写死 true，横屏视频进详情页会被当成竖屏视频排版
+      isVertical: video.isVertical ?? false,
     );
+    if (_closed) return;
+    // 详情页退出时播放器会按全局设置复位屏幕方向，这里重新锁回竖屏沉浸式
+    portraitUpMode();
+    hideSystemBar();
+    // 详情页用的是同一个播放器单例，退出时会把画面留在它那条视频上，
+    // 回来后要重新把当前这条拉起来，否则竖屏流只剩封面、声音还是详情页那条的
+    if (!isPlayerOnVideo(currentIndex.value)) {
+      unawaited(play(currentIndex.value));
+    }
   }
 }

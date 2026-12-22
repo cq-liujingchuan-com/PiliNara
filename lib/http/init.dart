@@ -32,6 +32,24 @@ class Request {
   static Dio? _http11Dio;
   static Dio get http11Dio =>
       _http11Dio ??= _enableHttp2 ? _cloneHttp11Dio() : dio;
+
+  static Http2Adapter? _http2Adapter;
+
+  /// 协商到 http/1.1 的主机：dio_http2_adapter 每次请求都会先按 ALPN 试一次
+  /// h2 握手，对只提供 http/1.1 的服务（空降助手等第三方接口）每次都要白等
+  /// 一次注定失败的 TLS 握手。记住这些主机，后续请求直接走 http/1.1 客户端。
+  static final Set<String> _http11Hosts = <String>{};
+
+  static Dio _dioFor(String url) {
+    if (_enableHttp2 && _http11Hosts.isNotEmpty) {
+      final host = Uri.tryParse(url)?.host;
+      if (host != null && _http11Hosts.contains(host)) {
+        return http11Dio;
+      }
+    }
+    return dio;
+  }
+
   factory Request() => _instance;
 
   /// 设置cookie
@@ -101,8 +119,7 @@ class Request {
 
   static Dio _cloneHttp11Dio() {
     final h11 = dio.clone(
-      httpClientAdapter:
-          (dio.httpClientAdapter as Http2Adapter).fallbackAdapter,
+      httpClientAdapter: _http2Adapter!.fallbackAdapter,
     );
     final interceptors = h11.interceptors;
     for (var i = 0; i < interceptors.length; i++) {
@@ -144,16 +161,24 @@ class Request {
       enableSystemProxy = false;
     }
 
+    HttpClient createHttpClient() {
+      final client = HttpClient()
+        ..idleTimeout = const Duration(seconds: 15)
+        ..autoUncompress = false; // Http2Adapter没有自动解压, 统一行为
+      if (enableSystemProxy) {
+        client
+          ..findProxy = ((_) => 'PROXY $systemProxyHost:$systemProxyPort')
+          ..badCertificateCallback = (cert, host, port) => true;
+      } else if (Pref.badCertificateCallback) {
+        // 与 h2 通道的 onBadCertificate 保持一致：开启「忽略证书错误」时
+        // 降级到 http/1.1 的请求（如空降助手）也要放行，不能只有 h2 放行
+        client.badCertificateCallback = (cert, host, port) => true;
+      }
+      return client;
+    }
+
     final http11Adapter = IOHttpClientAdapter(
-      createHttpClient: enableSystemProxy
-          ? () => HttpClient()
-              ..idleTimeout = const Duration(seconds: 15)
-              ..autoUncompress = false
-              ..findProxy = ((_) => 'PROXY $systemProxyHost:$systemProxyPort')
-              ..badCertificateCallback = (cert, host, port) => true
-          : () => HttpClient()
-              ..idleTimeout = const Duration(seconds: 15)
-              ..autoUncompress = false, // Http2Adapter没有自动解压, 统一行为
+      createHttpClient: createHttpClient,
     );
 
     final connectionManager = _enableHttp2
@@ -186,12 +211,15 @@ class Request {
   static void _resetAdaptersForNetworkChange() {
     try {
       final (h11, connectionManager) = _createPool();
-      if (connectionManager != null) {
-        (dio.httpClientAdapter as Http2Adapter)
+      final h2 = _http2Adapter;
+      if (connectionManager != null && h2 != null) {
+        h2
           ..connectionManager.close(force: true)
           ..connectionManager = connectionManager
           ..fallbackAdapter.close(force: true)
           ..fallbackAdapter = h11;
+        // 换了网络，之前记下的 http/1.1 主机作废，重新协商
+        _http11Hosts.clear();
         _http11Dio?.httpClientAdapter = h11;
       } else {
         dio
@@ -225,10 +253,27 @@ class Request {
 
     final (h11, connectionManager) = _createPool();
 
-    dio = Dio(options)
-      ..httpClientAdapter = _enableHttp2
-          ? Http2Adapter(connectionManager, fallbackAdapter: h11)
-          : h11;
+    if (_enableHttp2) {
+      final h2 = Http2Adapter(
+        connectionManager,
+        fallbackAdapter: h11,
+        // ALPN 协商到 http/1.1 时 Http2Adapter 会抛 DioH2NotSupportedException
+        // 并走这里：记下这个主机，后续请求直接用 http/1.1 客户端，
+        // 不用每次都先白跑一遍注定失败的 h2 握手
+        onNotSupported: (options, requestStream, cancelFuture, exception) {
+          _http11Hosts.add(options.uri.host);
+          return _http2Adapter!.fallbackAdapter.fetch(
+            options,
+            requestStream,
+            cancelFuture,
+          );
+        },
+      );
+      _http2Adapter = h2;
+      dio = Dio(options)..httpClientAdapter = h2;
+    } else {
+      dio = Dio(options)..httpClientAdapter = h11;
+    }
 
     // 先于其他Interceptor
     if (Pref.retryCount != 0) {
@@ -267,7 +312,7 @@ class Request {
     CancelToken? cancelToken,
   }) async {
     try {
-      return await dio.get<T>(
+      return await _dioFor(url).get<T>(
         url,
         queryParameters: queryParameters,
         options: options,
@@ -296,7 +341,7 @@ class Request {
   }) async {
     // if (kDebugMode) debugPrint('post-data: $data');
     try {
-      return await dio.post<T>(
+      return await _dioFor(url).post<T>(
         url,
         data: data,
         queryParameters: queryParameters,
@@ -323,7 +368,7 @@ class Request {
     CancelToken? cancelToken,
   }) async {
     try {
-      return await dio.request<T>(
+      return await _dioFor(url).request<T>(
         url,
         data: data,
         queryParameters: queryParameters,
@@ -350,7 +395,7 @@ class Request {
     CancelToken? cancelToken,
   }) async {
     try {
-      return await dio.download(
+      return await _dioFor(urlPath).download(
         urlPath,
         savePath,
         cancelToken: cancelToken,

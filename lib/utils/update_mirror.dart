@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:PiliPlus/http/api.dart';
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/init.dart';
@@ -76,26 +78,59 @@ abstract final class UpdateMirror {
 
   /// 取附件前 1KB 做内容校验，不能只看状态码：
   /// gh-proxy.net 曾把附件 302 到广告域名，HEAD+状态码会把劫持判定为「可用」。
+  ///
+  /// 用流式响应只读前 1KB 就断开：镜像不一定支持 Range，直接按 bytes 收
+  /// 会把整个几百兆的安装包拉进内存。同时显式要求 identity 编码，
+  /// 避免代理 gzip 之后魔数校验把真包误判成坏包。
   static Future<bool> _probe(String url) async {
     // 底层 dio 是 late final，先确保单例已经建过
     Request();
+    final token = CancelToken();
     try {
-      final res = await Request.dio.get<List<int>>(
+      final res = await Request.dio.get<ResponseBody>(
         url,
+        cancelToken: token,
         options: Options(
-          responseType: ResponseType.bytes,
+          responseType: ResponseType.stream,
           followRedirects: true,
           connectTimeout: const Duration(seconds: 6),
           receiveTimeout: const Duration(seconds: 6),
           sendTimeout: const Duration(seconds: 6),
           validateStatus: (status) => status == 200 || status == 206,
-          headers: {'user-agent': BrowserUa.mob, 'range': 'bytes=0-1023'},
+          headers: {
+            'user-agent': BrowserUa.mob,
+            'range': 'bytes=0-1023',
+            'accept-encoding': 'identity',
+          },
         ),
       );
-      final data = res.data;
+      final body = res.data;
+      if (body == null) return false;
+      final bytes = <int>[];
+      final done = Completer<void>();
+      late final StreamSubscription<List<int>> sub;
+      sub = body.stream.listen(
+        (chunk) {
+          bytes.addAll(chunk);
+          if (bytes.length >= 1024) {
+            unawaited(sub.cancel());
+            if (!done.isCompleted) done.complete();
+          }
+        },
+        onDone: () {
+          if (!done.isCompleted) done.complete();
+        },
+        onError: (Object e, StackTrace s) {
+          if (!done.isCompleted) done.completeError(e, s);
+        },
+        cancelOnError: true,
+      );
+      await done.future.timeout(const Duration(seconds: 6));
+      token.cancel();
       // 校验魔数：必须真的拿到安装包本体，而不是镜像返回的错误页/广告页
-      return data != null && data.isNotEmpty && _checkMagic(data, url);
+      return bytes.isNotEmpty && _checkMagic(bytes, url);
     } catch (_) {
+      token.cancel();
       return false;
     }
   }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models_new/fav/fav_folder/data.dart';
@@ -9,6 +11,7 @@ import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// 竖屏流的互动控制器：投币、收藏、点赞全部复用横屏视频页那一套
 /// [TripleMixin] + [FavMixin]，弹出的自然就是同一个 [PayCoinsPage]
@@ -16,12 +19,19 @@ import 'package:get/get.dart';
 ///
 /// 状态跟着当前这一条走：切页时 [bind] 一次，投币/收藏数量就地回填到
 /// [FeedVideo] 上，列表刷新由 [onChanged] 通知外面。
+///
+/// 所有异步回调都只改发起请求时那一条 [FeedVideo] 的模型字段；
+/// 只有它仍是当前台前的这一条时才同步共享的 Rx，避免「投币/点赞请求
+/// 还在路上用户已经滑走」时把上一条的状态串到下一条头上。
 class FeedEngageController extends GetxController
     with GetSingleTickerProviderStateMixin, TripleMixin, FavMixin {
   /// 投币/收藏/点赞后让竖屏流刷新当前页（右侧栏文字要跟着变）
   void Function()? onChanged;
 
   FeedVideo? video;
+
+  /// 本次收藏操作针对的是哪一条：FavMixin 回填计数时 `video` 可能已经切走
+  FeedVideo? _favTarget;
 
   String? get bvid => video?.bvid;
   int? get aid => video?.aid;
@@ -56,10 +66,23 @@ class FeedEngageController extends GetxController
   (Object, int) get getFavRidType => (aid!, 2);
 
   @override
+  void showFavBottomSheet(BuildContext context, {bool isLongPress = false}) {
+    _favTarget = video;
+    super.showFavBottomSheet(context, isLongPress: isLongPress);
+  }
+
+  @override
   void updateFavCount(int count) {
-    final video = this.video;
-    if (video == null) return;
-    video.favCount += count;
+    final target = _favTarget ?? video;
+    if (target == null) return;
+    target.favCount += count;
+    // FavMixin 紧接着会改共享的 hasFav；请求期间切走的话按当前这条回填回来
+    if (!identical(target, video)) {
+      scheduleMicrotask(() {
+        final cur = video;
+        if (cur != null) hasFav.value = cur.hasFav;
+      });
+    }
     onChanged?.call();
   }
 
@@ -77,13 +100,15 @@ class FeedEngageController extends GetxController
     );
     if (res.isSuccess) {
       SmartDialog.showToast('投币成功');
-      coinNum.value += coin;
       video.coinNum += coin;
       GlobalData().afterCoin(coin);
-      if (coinWithLike && !hasLike.value) {
-        hasLike.value = true;
+      if (coinWithLike && !video.liked) {
         video.liked = true;
         video.likeCount = (video.likeCount ?? 0) + 1;
+      }
+      if (identical(video, this.video)) {
+        coinNum.value = video.coinNum;
+        hasLike.value = video.liked;
       }
       onChanged?.call();
     } else {
@@ -100,27 +125,29 @@ class FeedEngageController extends GetxController
       SmartDialog.showToast('账号未登录');
       return;
     }
-    if (hasLike.value && hasCoin && hasFav.value) {
+    if (video.liked && video.coinNum != 0 && video.hasFav) {
       SmartDialog.showToast('已三连');
       return;
     }
     final res = await VideoHttp.ugcTriple(bvid: bvid);
     if (res case Success(:final response)) {
-      if (response.like == true && !hasLike.value) {
-        hasLike.value = true;
+      if (response.like == true && !video.liked) {
         video.liked = true;
         video.likeCount = (video.likeCount ?? 0) + 1;
       }
-      if (response.coin == true && !hasCoin) {
-        coinNum.value = 2;
+      if (response.coin == true && video.coinNum == 0) {
         video.coinNum = 2;
         GlobalData().afterCoin(2);
       }
-      if (response.fav == true && !hasFav.value) {
-        hasFav.value = true;
+      if (response.fav == true && !video.hasFav) {
         video
           ..hasFav = true
           ..favCount += 1;
+      }
+      if (identical(video, this.video)) {
+        hasLike.value = video.liked;
+        coinNum.value = video.coinNum;
+        hasFav.value = video.hasFav;
       }
       onChanged?.call();
     } else {
@@ -137,13 +164,13 @@ class FeedEngageController extends GetxController
       SmartDialog.showToast('账号未登录');
       return;
     }
-    final newVal = !hasLike.value;
+    final newVal = !video.liked;
     final res = await VideoHttp.likeVideo(bvid: bvid, type: newVal);
     if (res case Success(:final response)) {
       SmartDialog.showToast(newVal ? response : '取消赞');
-      hasLike.value = newVal;
       video.liked = newVal;
       video.likeCount = (video.likeCount ?? 0) + (newVal ? 1 : -1);
+      if (identical(video, this.video)) hasLike.value = newVal;
       onChanged?.call();
     } else {
       res.toast();
