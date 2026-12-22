@@ -768,6 +768,15 @@ abstract final class Pref {
   static bool get cdnSpeedTest =>
       _setting.get(SettingBoxKey.cdnSpeedTest, defaultValue: true);
 
+  /// 自动 CDN：播放卡顿后自动测速并切到最快节点
+  static bool get autoCDN =>
+      _setting.get(SettingBoxKey.autoCDN, defaultValue: false);
+
+  static String? get autoCdnHost {
+    final value = _setting.get(SettingBoxKey.autoCdnHost);
+    return value is String && value.isNotEmpty ? value : null;
+  }
+
   static bool get autoUpdate =>
       _setting.get(SettingBoxKey.autoUpdate, defaultValue: true);
 

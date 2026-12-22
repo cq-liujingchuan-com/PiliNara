@@ -1,20 +1,17 @@
-import 'package:PiliPlus/http/browser_ua.dart';
-import 'package:PiliPlus/http/constants.dart';
-import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
-import 'package:PiliPlus/models/common/video/base_quality.dart';
-import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/pages/setting/widgets/cdn_node_dialog.dart';
 import 'package:PiliPlus/utils/cdn_node_store.dart';
+import 'package:PiliPlus/utils/cdn_speed_tester.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
-import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:material_ui/material_ui.dart';
+
+export 'package:PiliPlus/utils/cdn_speed_tester.dart';
 
 sealed class CdnSelectResult {
   const CdnSelectResult();
@@ -36,6 +33,13 @@ final class CdnClearCustomResult extends CdnSelectResult {
   const CdnClearCustomResult();
 }
 
+/// 自动：卡顿后自动测速切到最快节点（[enabled] 为 false 表示关闭）
+final class CdnAutoResult extends CdnSelectResult {
+  const CdnAutoResult(this.enabled);
+
+  final bool enabled;
+}
+
 /// 保存 CDN 选择的唯一入口：写存储、同步运行时静态变量、toast
 Future<void> applyCdnSelectResult(
   CdnSelectResult result, {
@@ -45,132 +49,36 @@ Future<void> applyCdnSelectResult(
     case CdnBuiltinResult(:final service):
       VideoUtils.cdnService = service;
       VideoUtils.customCDNUrl = null;
+      // 手动指定节点即退出自动模式，否则自动选中的节点会覆盖它
+      VideoUtils.autoCDN = false;
       await GStorage.setting.put(SettingBoxKey.CDNService, service.name);
       await GStorage.setting.delete(SettingBoxKey.customCDNUrl);
+      await GStorage.setting.put(SettingBoxKey.autoCDN, false);
       SmartDialog.showToast('已设置为 ${service.desc}$toastSuffix');
     case CdnCustomResult(:final host):
       VideoUtils.customCDNUrl = host;
+      VideoUtils.autoCDN = false;
       await GStorage.setting.put(SettingBoxKey.customCDNUrl, host);
+      await GStorage.setting.put(SettingBoxKey.autoCDN, false);
       SmartDialog.showToast('已设置自定义 CDN：$host$toastSuffix');
     case CdnClearCustomResult():
       VideoUtils.customCDNUrl = null;
       await GStorage.setting.delete(SettingBoxKey.customCDNUrl);
       SmartDialog.showToast('已清除自定义 CDN$toastSuffix');
-  }
-}
-
-/// 下载测速，供内置枚举全量测速与节点点按测速复用
-class CdnSpeedTester {
-  CdnSpeedTester({this.sample});
-
-  BaseItem? sample;
-  Dio? _dio;
-  final List<CancelToken> _tokens = [];
-
-  Dio get dio => _dio ??= Dio(
-    BaseOptions(
-      connectTimeout: const Duration(seconds: 15),
-      receiveTimeout: const Duration(seconds: 15),
-      headers: {
-        'user-agent': BrowserUa.pc,
-        'referer': HttpString.baseUrl,
-      },
-    ),
-  );
-
-  Future<BaseItem> getSample() async {
-    if (sample case final sample?) {
-      return sample;
-    }
-    final result = await VideoHttp.videoUrl(
-      cid: 196018899,
-      bvid: 'BV1fK4y1t7hj',
-      qn: VideoQuality.high1080.code,
-      tryLook: false,
-      videoType: VideoType.ugc,
-    );
-    final item = result.dataOrNull?.dash?.video?.first;
-    if (item == null) throw Exception('无法获取视频流');
-    return sample = item;
-  }
-
-  /// 从首包到达开始计时（剔除建连与首字节耗时），下载 2MB 或 5s 即出结果
-  Future<String> measure(String url) async {
-    const maxSize = 2 * 1024 * 1024;
-    const maxDuration = 5000000;
-    final token = CancelToken();
-    _tokens.add(token);
-    int received = 0;
-    int baseline = 0;
-    int? dataStart;
-    String? result;
-    final requestStart = DateTime.now().microsecondsSinceEpoch;
-    String format(int bytes, int duration) =>
-        '${(bytes / duration).toStringAsPrecision(3)}MB/s';
-    // 首包后无增量（如单包完成）时退回全程计时
-    String? snapshot() {
-      final now = DateTime.now().microsecondsSinceEpoch;
-      final bytes = received - baseline;
-      if (bytes > 0 && dataStart != null && now > dataStart!) {
-        return format(bytes, now - dataStart!);
-      }
-      if (received > 0 && now > requestStart) {
-        return format(received, now - requestStart);
-      }
-      return null;
-    }
-
-    try {
-      await dio.get(
-        url,
-        cancelToken: token,
-        onReceiveProgress: (count, total) {
-          if (dataStart == null) {
-            dataStart = DateTime.now().microsecondsSinceEpoch;
-            baseline = count;
-            received = count;
-            return;
-          }
-          received = count;
-          if (count - baseline >= maxSize ||
-              DateTime.now().microsecondsSinceEpoch - dataStart! >
-                  maxDuration) {
-            result ??= snapshot();
-            token.cancel();
-          }
-        },
-      );
-      result ??= snapshot() ?? '测速失败';
-    } on DioException catch (e) {
-      if (e.type == DioExceptionType.cancel) {
-        result ??= '测速超时';
+    case CdnAutoResult(:final enabled):
+      VideoUtils.autoCDN = enabled;
+      if (enabled) {
+        // 自动与自定义节点互斥：开启自动就清掉手填的节点
+        VideoUtils.customCDNUrl = null;
+        await GStorage.setting.delete(SettingBoxKey.customCDNUrl);
       } else {
-        result ??= _describeError(e);
+        VideoUtils.autoCdnHost = null;
+        await GStorage.setting.delete(SettingBoxKey.autoCdnHost);
       }
-    } catch (e) {
-      result ??= e.toString();
-    } finally {
-      _tokens.remove(token);
-    }
-    return result!;
-  }
-
-  String _describeError(DioException error) {
-    final statusCode = error.response?.statusCode;
-    if (statusCode != null && 400 <= statusCode && statusCode < 500) {
-      return '此视频可能无法替换为该CDN';
-    }
-    final message = error.toString();
-    return message.isEmpty ? '测速失败' : message;
-  }
-
-  void dispose() {
-    for (final token in List.of(_tokens)) {
-      token.cancel();
-    }
-    _tokens.clear();
-    _dio?.close(force: true);
-  }
+      await GStorage.setting.put(SettingBoxKey.autoCDN, enabled);
+      SmartDialog.showToast(
+        enabled ? '已开启自动 CDN$toastSuffix' : '已关闭自动 CDN$toastSuffix',
+      );  }
 }
 
 /// CDN 对话框共用列表项：选项使用 radio 明确单选状态，选中项使用强调色。
@@ -337,6 +245,17 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
     }
   }
 
+  /// 自动项副标题：没开时是说明，开了显示当前测速选中的节点
+  String get _autoSubtitle {
+    if (!VideoUtils.autoCDN) {
+      return '播放卡顿时自动测速，切到最快节点';
+    }
+    final host = VideoUtils.autoCdnHost;
+    return host == null
+        ? '已开启，等待卡顿后测速'
+        : '当前节点：${CdnNodeStore.labelOf(host) ?? host}';
+  }
+
   Future<void> _pickNode() async {
     final host = await showDialog<String>(
       context: context,
@@ -372,6 +291,22 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            M3eOptionItem(
+              leading: const Icon(Icons.auto_awesome_outlined),
+              title: const Text('自动'),
+              subtitle: Text(
+                _autoSubtitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              selected: VideoUtils.autoCDN,
+              selectionControl: true,
+              onTap: () => Navigator.pop(
+                context,
+                CdnAutoResult(!VideoUtils.autoCDN),
+              ),
+            ),
+            const SizedBox(height: 8),
             if (customHost != null) ...[
               M3eOptionItem(
                 selected: true,
@@ -395,7 +330,9 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
             for (final service in services)
               M3eOptionItem(
                 selected:
-                    customHost == null && service == VideoUtils.cdnService,
+                    customHost == null &&
+                    !VideoUtils.autoCDN &&
+                    service == VideoUtils.cdnService,
                 selectionControl: true,
                 title: Text(service.desc),
                 subtitle: _cdnSpeedTest

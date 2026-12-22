@@ -55,6 +55,7 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
+import 'package:PiliPlus/utils/auto_cdn.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:canvas_danmaku/canvas_danmaku.dart';
@@ -1509,6 +1510,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }),
       stream.buffering.listen((bool buffering) {
         isBuffering.value = buffering;
+        // 自动 CDN：连续卡顿超过阈值就测速切到最快节点（未开启时内部直接返回）
+        AutoCdn.onBufferingChanged(buffering, reload: refreshPlayer);
         if (!playerStatus.isCompleted) {
           _stopWakeLockTimer();
           _updatePlaybackState();
@@ -1563,6 +1566,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                       ? const Duration(milliseconds: 500)
                       : const Duration(milliseconds: 3000),
                 );
+                // 链接直接打不开（如 TLS 握手失败）就不用等满阈值了
+                AutoCdn.onOpenFailed();
                 refreshPlayer();
               }
             }),

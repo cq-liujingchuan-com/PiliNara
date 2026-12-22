@@ -55,6 +55,8 @@ abstract final class SettingBoxKey {
       horizontalScreen = 'horizontalScreen',
       CDNService = 'CDNService',
       customCDNUrl = 'customCDNUrl',
+      autoCDN = 'autoCDN',
+      autoCdnHost = 'autoCdnHost',
       disableAudioCDN = 'disableAudioCDN',
       autoPiP = 'autoPiP',
       enableInAppPip = 'enableInAppPip',

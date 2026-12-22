@@ -12,6 +12,10 @@ import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 abstract final class VideoUtils {
   static CDNService cdnService = Pref.defaultCDNService;
   static String? customCDNUrl = Pref.customCDNUrl;
+
+  /// 自动 CDN：开启后由卡顿测速选中节点，优先于自定义节点
+  static bool autoCDN = Pref.autoCDN;
+  static String? autoCdnHost = Pref.autoCdnHost;
   static String? liveCdnUrl = Pref.liveCdnUrl;
   static bool disableAudioCDN = Pref.disableAudioCDN;
 
@@ -68,6 +72,12 @@ abstract final class VideoUtils {
 
   /// 当前生效 CDN 的展示文本：自定义节点优先反查节点表标注地区运营商
   static String effectiveCdnDesc() {
+    if (autoCDN) {
+      final autoHost = autoCdnHost;
+      return autoHost == null
+          ? '自动（卡顿后测速切换）'
+          : '自动：${CdnNodeStore.labelOf(autoHost) ?? autoHost}';
+    }
     final host = customCDNUrl;
     if (host == null) {
       return cdnService.desc;
@@ -85,7 +95,9 @@ abstract final class VideoUtils {
     bool isAudio = false,
   }) {
     defaultCDNService ??= cdnService;
-    customHost ??= applyCustomCDN ? customCDNUrl : null;
+    customHost ??= applyCustomCDN
+        ? (autoCDN ? autoCdnHost : customCDNUrl)
+        : null;
     if (isAudio && disableAudioCDN) {
       customHost = null;
     }
