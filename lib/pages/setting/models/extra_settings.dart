@@ -304,6 +304,13 @@ List<SettingsModel> get extraSettings => [
     setKey: SettingBoxKey.preReleaseUpdate,
     defaultVal: false,
   ),
+  const SwitchModel(
+    title: '更新走国内镜像',
+    subtitle: 'GitHub 直连不通、安装包下载慢时，改经 gh-proxy 等镜像中转（推荐开启）',
+    leading: Icon(Icons.cloud_download_outlined),
+    setKey: SettingBoxKey.updateMirror,
+    defaultVal: true,
+  ),
 ];
 
 void _showDownPathDialog(BuildContext context, VoidCallback setState) {

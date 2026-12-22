@@ -3,16 +3,12 @@ import 'dart:io' show Platform;
 import 'package:collection/collection.dart';
 import 'package:PiliPlus/build_config.dart';
 import 'package:PiliPlus/common/constants.dart';
-import 'package:PiliPlus/http/api.dart';
-import 'package:PiliPlus/http/browser_ua.dart';
-import 'package:PiliPlus/http/init.dart';
-import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/update_mirror.dart';
 import 'package:device_info_plus/device_info_plus.dart';
-import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:material_ui/material_ui.dart';
@@ -23,13 +19,8 @@ abstract final class Update {
     if (kDebugMode) return;
     SmartDialog.dismiss();
     try {
-      final res = await Request().get(
-        Api.latestApp,
-        options: Options(
-          headers: {'user-agent': BrowserUa.mob},
-          extra: {'account': const NoAccount()},
-        ),
-      );
+      // 直连优先、镜像兜底，见 UpdateMirror
+      final res = await UpdateMirror.getReleases();
       if (res.data is Map || res.data.isEmpty) {
         if (!isAuto) {
           SmartDialog.showToast('检查更新失败，GitHub接口未返回数据，请检查网络');
@@ -148,17 +139,17 @@ abstract final class Update {
   static Future<void> onDownload(Map data, {String? ext, String? url}) async {
     SmartDialog.dismiss();
     if (url != null) {
-      PageUtils.launchURL(url);
+      await _openAsset(url);
       return;
     }
     try {
-      void download(String plat) {
+      Future<void> download(String plat) async {
         if (data['assets'].isNotEmpty) {
           for (Map<String, dynamic> i in data['assets']) {
             final String name = i['name'];
             if (name.contains(plat) &&
                 (ext == null || ext.isEmpty ? true : name.endsWith(ext))) {
-              PageUtils.launchURL(i['browser_download_url']);
+              await _openAsset(i['browser_download_url']);
               return;
             }
           }
@@ -170,14 +161,22 @@ abstract final class Update {
         // 获取设备信息
         AndroidDeviceInfo androidInfo = await DeviceInfoPlugin().androidInfo;
         // [arm64-v8a]
-        download(androidInfo.supportedAbis.first);
+        await download(androidInfo.supportedAbis.first);
       } else {
-        download(Platform.operatingSystem);
+        await download(Platform.operatingSystem);
       }
     } catch (e) {
       if (kDebugMode) debugPrint('download error: $e');
       PageUtils.launchURL('${Constants.selfRepoUrl}/releases');
     }
+  }
+
+  /// 附件先探一遍线路：直连 release 附件在国内常常只有几十 KB/s，
+  /// 镜像通了就换成镜像地址，全不通才用原始 GitHub 地址。
+  static Future<void> _openAsset(String url) async {
+    final real = await UpdateMirror.pickAsset(url);
+    if (kDebugMode) debugPrint('download: $real');
+    await PageUtils.launchURL(real);
   }
 
   static Future<Map<String, dynamic>?> _findBestAsset(Map data) async {

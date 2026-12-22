@@ -399,8 +399,22 @@ class _FeedItemPage extends StatelessWidget {
           // 弹幕按整屏尺寸排轨道，但不吃缩放
           if (active)
             LayoutBuilder(
-              builder: (context, box) =>
-                  _danmakuLayer(context, video, box.biggest),
+              builder: (context, box) {
+                // 顶部让出状态栏（刘海/挖孔机型的 viewPadding.top），
+                // 弹幕整体下移，不压在时间、信号这些系统图标底下
+                final topInset = MediaQuery.viewPaddingOf(context).top;
+                if (topInset <= 0) {
+                  return _danmakuLayer(context, video, box.biggest);
+                }
+                return Padding(
+                  padding: EdgeInsets.only(top: topInset),
+                  child: _danmakuLayer(
+                    context,
+                    video,
+                    Size(box.maxWidth, box.maxHeight - topInset),
+                  ),
+                );
+              },
             ),
           if (active) _bufferingIndicator(),
           if (active) _pausedIndicator(),

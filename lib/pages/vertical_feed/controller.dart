@@ -81,7 +81,20 @@ class VerticalFeedController extends GetxController {
   /// 切页会打断上一次的取流，用令牌丢弃过期结果
   int _playToken = 0;
 
+  /// 下一条视频的取流结果缓存：滑过去就不用再等「详情 + 取流」两次往返
+  final Map<String, ({int cid, PlayUrlModel data, DateTime at})> _urlCache = {};
+  final Set<String> _prefetchingUrl = <String>{};
+  static const Duration _urlCacheTtl = Duration(minutes: 3);
+
   bool _closed = false;
+
+  /// 起播看门狗：TLS 握手或首包卡住时 mpv 会一直转圈，
+  /// 用户体感就是「点一下暂停再播才动」；超时这里自动重拉一次流
+  Timer? _stallTimer;
+  int _stallIndex = -1;
+  int _stallRetries = 0;
+  static const Duration _stallTimeout = Duration(seconds: 8);
+  int? _cacheQa;
   Future<void> Function()? _prevOnNeedsPlayerInit;
 
   /// 从常规视频页「竖屏」按钮进来：播放器里正在播的就是首条视频，
@@ -271,8 +284,29 @@ class VerticalFeedController extends GetxController {
     final token = ++_playToken;
     itemError.value = null;
     switching.value = true;
+    _cancelStallWatchdog();
+    if (_stallIndex != index) {
+      _stallIndex = index;
+      _stallRetries = 0;
+    }
+    // 手动换过画质就别用旧地址了
+    if (_cacheQa != manualQa) {
+      _cacheQa = manualQa;
+      _urlCache.clear();
+    }
     try {
       var cid = video.cid;
+      // 预取命中：地址已经在手，省掉详情与取流两次往返，滑过去就能起播
+      final cached = _takeCachedUrl(bvid);
+      if (cached != null) {
+        video.cid = cached.cid;
+        await _startPlay(cached.data, video, cached.cid, token);
+        if (token == _playToken && !_closed) {
+          _maybePrefetch();
+          unawaited(_prefetchNextUrl());
+        }
+        return;
+      }
       // 推荐流卡片带的 cid 不一定是真实分P（可能是 0 或只剩预览值），
       // 只认 > 0 的，否则一定要拿详情确认，不然取流必然失败。
       if (cid == null || cid <= 0) {
@@ -326,6 +360,7 @@ class VerticalFeedController extends GetxController {
           break;
       }
       if (token == _playToken && !_closed) _maybePrefetch();
+      if (token == _playToken && !_closed) unawaited(_prefetchNextUrl());
     } catch (e) {
       if (token == _playToken && !_closed) {
         itemError.value = e.toString();
@@ -406,6 +441,7 @@ class VerticalFeedController extends GetxController {
       height: target.height,
     );
     unawaited(_loadDmTrend(video, data.timeLength ?? 0));
+    _armStallWatchdog(token);
   }
 
   /// 推荐流卡片没有 UP 头像，补一次详情接口；失败就继续用首字母兜底
@@ -474,6 +510,87 @@ class VerticalFeedController extends GetxController {
   void retry() {
     itemError.value = null;
     unawaited(play(currentIndex.value));
+  }
+
+  /// 取走预取的播放地址（一次性：用过就丢，换过画质也不会吃旧地址）
+  ({int cid, PlayUrlModel data})? _takeCachedUrl(String bvid) {
+    final cached = _urlCache.remove(bvid);
+    if (cached == null) return null;
+    if (DateTime.now().difference(cached.at) > _urlCacheTtl) return null;
+    return (cid: cached.cid, data: cached.data);
+  }
+
+  /// 预取下一条的播放地址：顺带补齐头像/评论数/时长。
+  /// 滑到它时直接起播，不用再等「详情 + 取流」两次往返。
+  Future<void> _prefetchNextUrl() async {
+    final next = currentIndex.value + 1;
+    if (_closed || next >= videos.length) return;
+    final video = videos[next];
+    final bvid = video.bvid;
+    if (bvid == null || bvid.isEmpty) return;
+    if (_urlCache.containsKey(bvid) || !_prefetchingUrl.add(bvid)) return;
+    try {
+      var cid = video.cid;
+      if (cid == null || cid <= 0) {
+        final intro = await VideoHttp.videoIntro(bvid: bvid);
+        if (_closed) return;
+        if (intro case Success(:final response)) {
+          final pages = response.pages;
+          cid =
+              response.cid ??
+              (pages != null && pages.isNotEmpty ? pages.first.cid : null);
+          video.cid = cid;
+          video.upAvatar = response.owner?.face ?? video.upAvatar;
+          video.upMid ??= response.owner?.mid;
+          video.aid ??= response.aid;
+          if (response.stat?.reply != null) {
+            video.replyCount = response.stat?.reply;
+          }
+          if (video.duration <= 0) {
+            video.duration = response.duration ?? 0;
+          }
+        }
+      }
+      if (cid == null || cid <= 0) return;
+      final res = await VideoHttp.videoUrl(
+        bvid: bvid,
+        cid: cid,
+        qn: manualQa ?? Pref.defaultVideoQa,
+        tryLook: !Accounts.main.isLogin,
+        videoType: VideoType.ugc,
+      );
+      if (_closed || _urlCache.length > 8) return;
+      if (res case Success(:final response)) {
+        _urlCache[bvid] = (cid: cid, data: response, at: DateTime.now());
+      }
+    } catch (_) {
+      // 预取失败无所谓：真滑过去时还会按正常流程取一次
+    } finally {
+      _prefetchingUrl.remove(bvid);
+    }
+  }
+
+  /// 起播看门狗：8 秒还没出画面（仍在缓冲、进度停在 0）就自动重拉一次流，
+  /// 免得用户只能靠「点暂停再播」把卡住的连接踹开
+  void _armStallWatchdog(int token) {
+    _cancelStallWatchdog();
+    _stallTimer = Timer(_stallTimeout, () {
+      _stallTimer = null;
+      if (_closed || token != _playToken) return;
+      final player = plPlayerController;
+      // 已经在播、或者用户自己按了暂停，都不插手
+      if (player.playerStatus.isPlaying || player.position.value > 0) return;
+      if (!player.isBuffering.value && !switching.value) return;
+      if (_stallRetries >= 2) return;
+      _stallRetries++;
+      SmartDialog.showToast('加载超时，正在重新拉流');
+      unawaited(play(currentIndex.value));
+    });
+  }
+
+  void _cancelStallWatchdog() {
+    _stallTimer?.cancel();
+    _stallTimer = null;
   }
 
   /// 播放器里现在是不是这一页的视频：不是就先显示封面、

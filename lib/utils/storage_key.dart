@@ -89,6 +89,7 @@ abstract final class SettingBoxKey {
       applyFilterToSearch = 'applyFilterToSearch',
       autoUpdate = 'autoUpdate',
       preReleaseUpdate = 'preReleaseUpdate',
+      updateMirror = 'updateMirror',
       skipVersion = 'skipVersion',
       maxCacheSize = 'maxCacheSize',
       defaultShowComment = 'defaultShowComment',

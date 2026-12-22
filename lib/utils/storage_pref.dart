@@ -783,6 +783,10 @@ abstract final class Pref {
   static bool get preReleaseUpdate =>
       _setting.get(SettingBoxKey.preReleaseUpdate, defaultValue: false);
 
+  /// 更新走国内镜像：检查更新失败、附件下载慢时经 gh-proxy 一类服务中转
+  static bool get updateMirror =>
+      _setting.get(SettingBoxKey.updateMirror, defaultValue: true);
+
   static String get skipVersion =>
       _setting.get(SettingBoxKey.skipVersion, defaultValue: '');
 
