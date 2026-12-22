@@ -25,24 +25,137 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Probe mirrors
+        shell: bash
+        run: |
+          # 自托管 Mac 在国内，GitHub / Google 存储的可达性时好时坏；先探测再决定走镜像还是直连，
+          # 探测结果写进 GITHUB_ENV 供后续步骤使用（写不进去也不会影响 checkout 已完成的提交）。
+          set -uo pipefail
+          probe() {
+            curl -fsS -o /dev/null --connect-timeout 5 --max-time 10 "$1"
+          }
+          proxy=''
+          for host in "${GITHUB_MIRROR:-https://ghfast.top}" \
+            https://gh-proxy.com https://ghproxy.net https://github.moeyy.xyz; do
+            if probe "$host/https://raw.githubusercontent.com/PowerShell/PowerShell/master/README.md"; then
+              proxy="$host"
+              break
+            fi
+          done
+          if [ -n "$proxy" ]; then
+            echo "启用 GitHub 镜像：$proxy"
+            {
+              echo "GH_PROXY=$proxy"
+              echo 'GIT_CONFIG_COUNT=1'
+              echo "GIT_CONFIG_KEY_0=url.$proxy/https://github.com/.insteadOf"
+              echo 'GIT_CONFIG_VALUE_0=https://github.com/'
+            } >> "$GITHUB_ENV"
+          else
+            echo '::warning::没有可用的 GitHub 镜像，pub 的 git 依赖与安装包走直连'
+            echo 'GH_PROXY=' >> "$GITHUB_ENV"
+          fi
+          flutter_mirror=''
+          for host in "${FLUTTER_STORAGE_BASE_URL:-https://storage.flutter-io.cn}" https://storage.googleapis.com; do
+            if probe "$host/flutter_infra_release/releases/releases_macos.json"; then
+              flutter_mirror="$host"
+              break
+            fi
+          done
+          if [ -z "$flutter_mirror" ]; then
+            echo '::error::Flutter SDK 存储既不可达（镜像与官方均失败）'
+            exit 1
+          fi
+          echo "Flutter 下载源：$flutter_mirror"
+          {
+            echo "FLUTTER_MIRROR=$flutter_mirror"
+            echo "FLUTTER_STORAGE_BASE_URL=$flutter_mirror"
+            echo 'PUB_HOSTED_URL=https://pub.flutter-io.cn'
+          } >> "$GITHUB_ENV"
+
       - name: Ensure PowerShell
         shell: bash
         run: |
-          # build.ps1 / patch.ps1 依赖 pwsh。GitHub 托管 macOS 镜像自带 pwsh，
-          # 自托管 Mac 上没有时在此补装（已存在则直接跳过，不影响托管 runner）。
+          # build.ps1 / patch.ps1 需要 pwsh。GitHub 托管 macOS runner 自带 pwsh，
+          # 自托管 Mac 上通常没有，也不保证有 Homebrew，因此在这里免 sudo 装一份到用户目录。
+          set -euo pipefail
           if command -v pwsh >/dev/null 2>&1; then
             echo "pwsh 已就绪：$(pwsh -v)"
             exit 0
           fi
-          echo "未找到 pwsh，尝试通过 Homebrew 安装…"
-          brew install --cask powershell
-          pwsh -v
+          for dir in /opt/homebrew/bin /usr/local/bin /usr/local/microsoft/powershell/7; do
+            if [ -x "$dir/pwsh" ]; then
+              echo "$dir" >> "$GITHUB_PATH"
+              echo "使用已有 pwsh：$dir"
+              "$dir/pwsh" -v
+              exit 0
+            fi
+          done
+          VER=7.7.1
+          case "$(uname -m)" in
+            arm64) ARCH=osx-arm64 ;;
+            *)     ARCH=osx-x64 ;;
+          esac
+          DEST="$HOME/.local/pwsh-$VER"
+          mkdir -p "$DEST"
+          echo "未找到 pwsh，安装 PowerShell $VER ($ARCH) 到 $DEST"
+          # 走镜像下载，镜像挂了再退回直连
+          URL="https://github.com/PowerShell/PowerShell/releases/download/v$VER/powershell-$VER-$ARCH.tar.gz"
+          for BASE in "${GH_PROXY:-}" ''; do
+            if [ -n "$BASE" ]; then
+              if curl -fsSL --retry 2 --connect-timeout 15 "$BASE/$URL" -o "$DEST/pwsh.tar.gz"; then
+                break
+              fi
+            elif curl -fsSL --retry 2 --connect-timeout 15 "$URL" -o "$DEST/pwsh.tar.gz"; then
+              break
+            fi
+          done
+          tar -xzf "$DEST/pwsh.tar.gz" -C "$DEST"
+          rm -f "$DEST/pwsh.tar.gz"
+          chmod +x "$DEST/pwsh"
+          echo "$DEST" >> "$GITHUB_PATH"
+          "$DEST/pwsh" -v
 
       - name: Setup flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version-file: pubspec.yaml
+        shell: bash
+        run: |
+          # 不再用 subosito/flutter-action：它在自托管 Mac 上依赖 yq，而自托管机器
+          # 不保证有 yq/brew，会以 "yq not found" 直接失败。这里按 pubspec.yaml
+          # 里锁定的版本直接装 SDK，避免额外依赖。
+          set -euo pipefail
+          VERSION="$(sed -n 's/^  flutter:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' pubspec.yaml | head -1)"
+          if [ -z "$VERSION" ]; then
+            echo '::error::pubspec.yaml 的 environment.flutter 未声明版本'
+            exit 1
+          fi
+          case "$(uname -m)" in
+            arm64) ARCH_SUFFIX='_arm64' ;;
+            *)     ARCH_SUFFIX='' ;;
+          esac
+          ZIP="flutter_macos${ARCH_SUFFIX}_${VERSION}-stable.zip"
+          SDK_ROOT="$HOME/flutter-sdk/$VERSION"
+          # 自托管 runner 的 SDK 目录会跨运行复用，而 patch.ps1 每次都会给 SDK 打补丁；
+          # 复用前必须把 SDK 复位到干净的 tag 状态，否则第二次运行会因补丁已存在而失败。
+          if [ -d "$SDK_ROOT/flutter/.git" ]; then
+            git -C "$SDK_ROOT/flutter" reset -q --hard
+            git -C "$SDK_ROOT/flutter" clean -qfd
+          fi
+          if [ ! -x "$SDK_ROOT/flutter/bin/flutter" ]; then
+            mkdir -p "$HOME/flutter-sdk" "$SDK_ROOT"
+            echo "下载 $FLUTTER_MIRROR/flutter_infra_release/releases/stable/macos/$ZIP"
+            curl -fL --retry 3 --connect-timeout 15 \
+              -o "$HOME/$ZIP" \
+              "$FLUTTER_MIRROR/flutter_infra_release/releases/stable/macos/$ZIP"
+            unzip -q -o "$HOME/$ZIP" -d "$SDK_ROOT"
+            rm -f "$HOME/$ZIP"
+          fi
+          echo "FLUTTER_STORAGE_BASE_URL=$FLUTTER_MIRROR" >> "$GITHUB_ENV"
+          # lib/scripts/patch.ps1 会 Set-Location $env:FLUTTER_ROOT 再给 SDK 打补丁，
+          # 这个变量原本由 subosito/flutter-action 提供，换成手动安装后要自己给。
+          echo "FLUTTER_ROOT=$SDK_ROOT/flutter" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/flutter/bin" >> "$GITHUB_PATH"
+          git config --global --add safe.directory "$SDK_ROOT/flutter" || true
+          "$SDK_ROOT/flutter/bin/flutter" --version
+          "$SDK_ROOT/flutter/bin/flutter" precache --ios
 
       - name: Set and Extract version
         shell: pwsh
@@ -53,8 +166,40 @@ jobs:
         run: lib/scripts/patch.ps1 iOS
 
       - name: Build iOS
+        shell: bash
+        # Probe mirrors 写进 GITHUB_ENV 的 url.<mirror>/https://github.com/.insteadOf 会被
+        # CocoaPods 继承：pod install 内部用 git clone 拉 pod 源码时被改写到 gh-proxy，
+        # 而 gh-proxy 不支持 git 的智能协议（报 HTTP 520 / expected flush after ref listing），
+        # 导致 OrderedSet 这类未进本机缓存的 pod 安装失败。pub 依赖已经在上一步拉完，
+        # 这一步显式把 GIT_CONFIG_COUNT 归零，让 CocoaPods 直连 github。
+        env:
+          GIT_CONFIG_COUNT: "0"
         run: |
-          flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub
+          set -eo pipefail
+          ok=0
+          for i in 1 2; do
+            echo "== 第 $i 次尝试 flutter build ios =="
+            if flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub; then
+              ok=1
+              break
+            fi
+            echo "::warning::第 $i 次 flutter build ios 失败，15 秒后重试"
+            sleep 15
+          done
+          if [ "$ok" != 1 ]; then
+            # 非 verbose 时 flutter 只用 xcresult 猜错误，常见情况是猜成“没配 Development Team”，
+            # 真正的 xcodebuild 错误看不到。失败后再跑一次 verbose，把错误行与日志尾部打出来。
+            echo "::warning::开始 verbose 诊断构建（只为取日志）"
+            flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub -v > build_verbose.log 2>&1 || true
+            echo '::group::verbose 日志错误行'
+            grep -n -i -E "error:|BUILD FAILED|fatal error|CodeSign|unsupported|not found" build_verbose.log | tail -80 || true
+            echo '::endgroup::'
+            echo '::group::verbose 日志尾部'
+            tail -n 120 build_verbose.log || true
+            echo '::endgroup::'
+            echo '::error::flutter build ios 失败（含 verbose 诊断）'
+            exit 1
+          fi
           ln -sf ./build/ios/iphoneos Payload
           # make AltSign happy...
           find Payload/Runner.app/Frameworks -type d -name "*.framework" -exec codesign --force --sign - --preserve-metadata=identifier,entitlements {} \;

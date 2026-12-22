@@ -8,11 +8,20 @@ import 'package:get/get.dart';
 
 class MainReplyController extends ReplyController<MainListReply>
     with BaseReplyFoldMixin<MainListReply>, ReplyFoldMixin {
+  MainReplyController({int? oid, int? replyType, this.heroTag})
+    : targetOid = oid,
+      targetReplyType = replyType;
+
+  /// 调用方直接指定评论目标时用（竖屏流的底部抽屉就复用本页）；
+  /// 都为空时仍从 /mainReply 的路由参数取，原有用法不变。
+  final int? targetOid;
+  final int? targetReplyType;
+
   @override
   late final int oid;
   @override
   late final int replyType;
-  late final String? heroTag;
+  final String? heroTag;
 
   @override
   int get sourceId => oid;
@@ -21,9 +30,9 @@ class MainReplyController extends ReplyController<MainListReply>
   void onInit() {
     super.onInit();
     final args = Get.arguments;
-    oid = args['oid'];
-    replyType = args['replyType'];
-    heroTag = args['heroTag'];
+    final params = args is Map ? args : const <String, dynamic>{};
+    oid = targetOid ?? params['oid'] as int? ?? 0;
+    replyType = targetReplyType ?? params['replyType'] as int? ?? 1;
 
     queryData();
   }

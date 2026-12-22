@@ -69,6 +69,7 @@ import 'package:PiliPlus/pages/subscription/view.dart';
 import 'package:PiliPlus/pages/subscription_detail/view.dart';
 import 'package:PiliPlus/pages/video/view.dart';
 import 'package:PiliPlus/pages/webdav/view.dart';
+import 'package:PiliPlus/pages/vertical_feed/view.dart';
 import 'package:PiliPlus/pages/webview/view.dart';
 import 'package:PiliPlus/pages/whisper/view.dart';
 import 'package:PiliPlus/pages/whisper_detail/view.dart';
@@ -85,6 +86,8 @@ class Routes {
     GetPage(name: '/videoV', page: () => const VideoDetailPageV()),
     //
     GetPage(name: '/webview', page: () => const WebviewPage()),
+    // 竖屏模式（上下滑动看视频）
+    GetPage(name: '/verticalFeed', page: () => const VerticalFeedPage()),
     // 设置
     GetPage(name: '/setting', page: () => const SettingPage()),
     //

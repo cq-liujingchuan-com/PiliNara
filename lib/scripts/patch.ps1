@@ -7,6 +7,28 @@ $env:GIT_AUTHOR_EMAIL = "example@example.com"
 $env:GIT_COMMITTER_NAME = "ci"
 $env:GIT_COMMITTER_EMAIL = "example@example.com"
 
+# 幂等打补丁：自托管 runner 会复用 pub cache（cupertino_ui 等不重新下载），
+# 上一轮已经打过的补丁再打一次会 “patch does not apply”。这里先正向 --check，
+# 不通过再反向 --check，反向能过说明已应用，直接跳过。
+function Invoke-PatchApply {
+    param([Parameter(Mandatory = $true)][string]$PatchPath)
+    git apply --check "$PatchPath" 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        git apply "$PatchPath"
+        if ($LASTEXITCODE -ne 0) { throw "$LASTEXITCODE" }
+        Write-Host "$PatchPath applied"
+        return
+    }
+    git apply -R --check "$PatchPath" 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "$PatchPath already applied, skip"
+        return
+    }
+    git apply "$PatchPath"
+    if ($LASTEXITCODE -ne 0) { throw "$LASTEXITCODE" }
+    Write-Host "$PatchPath applied"
+}
+
 # TODO: remove
 # https://github.com/flutter/flutter/issues/182281
 $NewOverScrollIndicator = "362b1de29974ffc1ed6faa826e1df870d7bec75f";
@@ -113,18 +135,8 @@ $GeetestIOSPatch = "lib/scripts/geetest_ios.patch"
 $DoubleTapGesturePatch = "lib/scripts/double_tap_gesture.patch"
 
 if ($platform.ToLower() -eq "ios") {
-    git apply $BottomSheetIOSPiliPlusPatch
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "$BottomSheetIOSPiliPlusPatch applied"
-    } else {
-        throw "$LASTEXITCODE"
-    }
-    git apply $GeetestIOSPatch
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "$GeetestIOSPatch applied"
-    } else {
-        throw "$LASTEXITCODE"
-    }
+    Invoke-PatchApply $BottomSheetIOSPiliPlusPatch
+    Invoke-PatchApply $GeetestIOSPatch
 }
 
 Set-Location $env:FLUTTER_ROOT
@@ -243,8 +255,9 @@ switch ($platform.ToLower()) {
 }
 
 try {
-    $MaterialUiDir = Get-ChildItem "$PubCacheDir/hosted/pub.dev" -Directory |
-        Where-Object { $_.Name -like "material_ui-*" } |
+    # hosted 下的一级目录是 pub 源主机名（pub.dev / pub.flutter-io.cn 等镜像都可能出现），
+    # 这里不写死主机名，避免用国内镜像时找不到包。
+    $MaterialUiDir = Get-ChildItem "$PubCacheDir/hosted/*/material_ui-*" -Directory -ErrorAction SilentlyContinue |
         Select-Object -Last 1
 
     if ($MaterialUiDir) {
@@ -255,8 +268,7 @@ try {
 
 flutter pub get
 
-$MaterialUiDir = Get-ChildItem "$PubCacheDir/hosted/pub.dev" -Directory |
-    Where-Object { $_.Name -like "material_ui-*" } |
+$MaterialUiDir = Get-ChildItem "$PubCacheDir/hosted/*/material_ui-*" -Directory -ErrorAction SilentlyContinue |
     Select-Object -Last 1
 
 if (-not $MaterialUiDir) {
@@ -273,12 +285,7 @@ Get-ChildItem -Path "$env:GITHUB_WORKSPACE/lib/scripts/material" -Filter *.patch
 cd $MaterialUiDir.FullName
 
 foreach ($patch in $patches_material) {
-    git apply "$env:GITHUB_WORKSPACE/$patch"
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "$patch applied"
-    } else {
-        throw "$LASTEXITCODE"
-    }
+    Invoke-PatchApply "$env:GITHUB_WORKSPACE/$patch"
 }
 
 $BottomSheetIOSFlutterPatchCupertino = "lib/scripts/cupertino/bottom_sheet_ios_flutter.patch"
@@ -300,7 +307,7 @@ switch ($platform.ToLower()) {
     default {}
 }
 
-$CupertinoUiDir = Get-ChildItem "$PubCacheDir/hosted/pub.dev" -Directory |
+$CupertinoUiDir = Get-ChildItem "$PubCacheDir/hosted/*/cupertino_ui-*" -Directory -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -like "cupertino_ui-*" } |
     Select-Object -Last 1
 
@@ -318,10 +325,5 @@ Get-ChildItem -Path "$env:GITHUB_WORKSPACE/lib/scripts/cupertino" -Filter *.patc
 cd $CupertinoUiDir.FullName
 
 foreach ($patch in $patches_cupertino) {
-    git apply "$env:GITHUB_WORKSPACE/$patch"
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "$patch applied"
-    } else {
-        throw "$LASTEXITCODE"
-    }
+    Invoke-PatchApply "$env:GITHUB_WORKSPACE/$patch"
 }
