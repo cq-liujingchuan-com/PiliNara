@@ -18,6 +18,7 @@ class FeedVideo {
     this.likeCount,
     this.duration = 0,
     this.isFollowed = false,
+    this.copyright = 1,
   });
 
   int? aid;
@@ -40,6 +41,17 @@ class FeedVideo {
 
   bool isFollowed;
   bool liked = false;
+
+  /// 投币数量：竖屏流里就地投币，投过就记在这一条上
+  int coinNum = 0;
+
+  /// 是否已收藏、收藏总数
+  bool hasFav = false;
+  int favCount = 0;
+
+  /// 1=自制（最多投 2 币）、2=转载（只能投 1 币）：
+  /// 推荐流卡片不带这个字段，取详情/播放地址时再回填。
+  int copyright;
 
   /// 拿到播放地址后才能确定：高大于宽即竖屏视频。
   /// 横屏是默认形态，不额外标记，只有竖屏才在 UI 上标出来。
@@ -78,6 +90,7 @@ class FeedVideo {
     danmakuCount: detail.stat?.danmaku,
     likeCount: detail.stat?.like,
     duration: detail.duration ?? 0,
+    copyright: detail.copyright ?? 1,
   );
 
   /// 进入竖屏流时带过来的首条：优先用调用方构造好的对象

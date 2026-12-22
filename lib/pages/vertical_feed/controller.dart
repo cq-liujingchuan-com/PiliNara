@@ -4,7 +4,9 @@ import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
+import 'package:PiliPlus/pages/vertical_feed/engage.dart';
 import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
+import 'package:PiliPlus/pages/vertical_feed/widgets/settings_sheet.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
@@ -26,6 +28,9 @@ class VerticalFeedController extends GetxController {
   final PlPlayerController plPlayerController =
       PlPlayerController.getInstance();
 
+  /// 点赞/投币/收藏复用横屏视频页那一套 mixin 和面板
+  final FeedEngageController engage = FeedEngageController();
+
   final PageController pageController = PageController();
   final RxList<FeedVideo> videos = <FeedVideo>[].obs;
   final RxInt currentIndex = RxInt(0);
@@ -37,12 +42,29 @@ class VerticalFeedController extends GetxController {
   /// 当前页正在换源（滑到新视频到播放器就绪之间），给 UI 一个加载态
   final RxBool switching = RxBool(false);
 
+  /// 界面（下方信息栏 + 右侧互动栏）是否可见：单击画面切换
+  final RxBool overlayVisible = RxBool(true);
+
+  /// 竖屏设置面板里的画质数据：取到播放地址后回填
+  final RxList<FormatItem> formats = <FormatItem>[].obs;
+  final Rx<List<int>> availableQa = Rx<List<int>>(<int>[]);
+  final RxnInt currentQa = RxnInt();
+
+  /// 本次竖屏流里手动选的画质：换条视频也沿用
+  int? manualQa;
+
   /// 当前视频的高能进度条数据：与常规视频页同一套弹幕密度算法
   final RxList<double> dmTrend = <double>[].obs;
   int _dmTrendToken = 0;
 
   /// 推荐流分页游标（fresh_idx）
   int _page = 0;
+
+  /// 连续几页没拿到新卡片：攒够才判定到底，避免一页重复就卡死
+  int _emptyStreak = 0;
+
+  /// 当前页之后至少还要留着几条，才够一直往下滑
+  static const int prefetchAhead = 3;
 
   /// 切页会打断上一次的取流，用令牌丢弃过期结果
   int _playToken = 0;
@@ -62,10 +84,17 @@ class VerticalFeedController extends GetxController {
     return index >= 0 && index < videos.length ? videos[index] : null;
   }
 
+  /// 当前页之后还能滑几条
+  int get aheadCount => videos.length - currentIndex.value - 1;
+
   @override
   void onInit() {
     super.onInit();
     _seedFromArgs();
+    // 投币/收藏/点赞后让当前页跟着刷新（右侧栏文字要变）
+    engage.onChanged = () {
+      if (!_closed) videos.refresh();
+    };
     // 竖屏流固定竖屏 + 沉浸式
     portraitUpMode();
     hideSystemBar();
@@ -150,9 +179,9 @@ class VerticalFeedController extends GetxController {
     var attempts = 0;
     String? lastError;
     try {
-      // 一页推荐里番剧/直播/拉黑/重复都会被过滤掉，只请求一次很容易只剩 1 条，
-      // 那样上下滑看起来完全没反应。这里凑够能滑动的量再交出去，最多连翻 3 页。
-      while (!_closed && !end.value && attempts < 3 && videos.length < 4) {
+      // 竖屏要「一直往下都能滑」：只要当前页之后不足 [prefetchAhead] 条就继续翻，
+      // 一次最多连翻 5 页；番剧/直播/拉黑/重复都会被过滤掉，所以不能只请求一页。
+      while (!_closed && !end.value && attempts < 5 && aheadCount < prefetchAhead) {
         attempts++;
         final res = await VideoHttp.rcmdVideoList(ps: 10, freshIdx: _page);
         if (_closed) return;
@@ -177,8 +206,11 @@ class VerticalFeedController extends GetxController {
             listError.value = null;
             lastError = null;
             if (added == 0) {
-              // 整页都被过滤光了，再往后翻也是白翻
-              end.value = true;
+              // 整页都是重复卡片或被过滤光：推荐流偶尔会回同一批，
+              // 连续几页都没新内容才判定真的到底，别一页就把列表钉死。
+              if (++_emptyStreak >= 3) end.value = true;
+            } else {
+              _emptyStreak = 0;
             }
           case Error(:final errMsg):
             lastError = errMsg ?? '推荐流加载失败';
@@ -203,15 +235,24 @@ class VerticalFeedController extends GetxController {
     }
   }
 
+  /// 当前页之后不足 [prefetchAhead] 条就续拉，翻页/换源/重试后都调一次
+  void _maybePrefetch() {
+    if (_closed || end.value || loading.value) return;
+    if (aheadCount >= prefetchAhead) return;
+    unawaited(loadMore());
+  }
+
   /// 播放指定页：补齐 cid -> 取播放地址 -> 交给播放器单例
   Future<void> play(int index) async {
     if (_closed || index < 0 || index >= videos.length) return;
+    final video = videos[index];
+    // 互动状态跟着当前这条走：投币/收藏面板弹的就是这一条
+    engage.bind(video);
     if (_fromPlayer && !_switchedAway && index == 0) {
       // 首条就是常规视频页正在播的那条，播放器不用重新初始化
       return;
     }
     if (_fromPlayer) _switchedAway = true;
-    final video = videos[index];
     final bvid = video.bvid;
     if (bvid == null) return;
     if (video.upAvatar == null) unawaited(_loadUpAvatar(video));
@@ -234,6 +275,9 @@ class VerticalFeedController extends GetxController {
             video.cid = cid;
             video.upAvatar = response.owner?.face ?? video.upAvatar;
             video.upMid ??= response.owner?.mid;
+            video.aid ??= response.aid;
+            // 投币上限要看自制/转载，详情里带了就用上
+            video.copyright = response.copyright ?? video.copyright;
             if (video.duration <= 0) {
               video.duration = response.duration ?? 0;
             }
@@ -251,7 +295,7 @@ class VerticalFeedController extends GetxController {
       final res = await VideoHttp.videoUrl(
         bvid: bvid,
         cid: cid,
-        qn: Pref.defaultVideoQa,
+        qn: manualQa ?? Pref.defaultVideoQa,
         tryLook: !Accounts.main.isLogin,
         videoType: VideoType.ugc,
       );
@@ -264,6 +308,7 @@ class VerticalFeedController extends GetxController {
         default:
           break;
       }
+      if (token == _playToken && !_closed) _maybePrefetch();
     } catch (e) {
       if (token == _playToken && !_closed) {
         itemError.value = e.toString();
@@ -286,7 +331,7 @@ class VerticalFeedController extends GetxController {
       return;
     }
     final preferQuality =
-        plPlayerController.cacheVideoQa ?? Pref.defaultVideoQa;
+        manualQa ?? plPlayerController.cacheVideoQa ?? Pref.defaultVideoQa;
     final supportFormats = data.supportFormats;
     VideoItem target;
     if (supportFormats != null && supportFormats.isNotEmpty) {
@@ -318,6 +363,11 @@ class VerticalFeedController extends GetxController {
     }
     if (token != _playToken || _closed) return;
     video.isVertical = (target.height ?? 0) > (target.width ?? 0);
+    // 设置面板要用：可选画质、当前画质，取到播放地址才算数
+    formats.value = List<FormatItem>.of(data.supportFormats ?? const []);
+    availableQa.value =
+        data.dash?.video?.availableVideoQualities.toList() ?? const <int>[];
+    currentQa.value = target.id;
     if (data.timeLength != null && data.timeLength! > 0) {
       video.duration = (data.timeLength! / 1000).round();
     }
@@ -350,6 +400,7 @@ class VerticalFeedController extends GetxController {
       if (_closed) return;
       if (res case Success(:final response)) {
         final face = response.owner?.face;
+        video.copyright = response.copyright ?? video.copyright;
         if (face != null && face.isNotEmpty) {
           video
             ..upAvatar = face
@@ -419,10 +470,8 @@ class VerticalFeedController extends GetxController {
     itemError.value = null;
     dmTrend.value = <double>[];
     unawaited(play(index));
-    // 快到底部时续拉，保持「一直能往下滑」
-    if (index >= videos.length - 3 && !end.value) {
-      unawaited(loadMore());
-    }
+    // 后面不足 prefetchAhead 条就续拉，保持「一直能往下滑」
+    _maybePrefetch();
   }
 
   /// 当前 PageView 停在第几页（拖动中取整）；拿不到就退回 currentIndex
@@ -448,6 +497,7 @@ class VerticalFeedController extends GetxController {
 
   void onRefresh() {
     _page = 0;
+    _emptyStreak = 0;
     end.value = false;
     listError.value = null;
     currentIndex.value = 0;
@@ -486,25 +536,56 @@ class VerticalFeedController extends GetxController {
     return plPlayerController.seekTo(Duration(milliseconds: milliseconds));
   }
 
-  Future<void> onLike() async {
-    final video = currentVideo;
-    final bvid = video?.bvid;
-    if (video == null || bvid == null) return;
-    if (!Accounts.main.isLogin) {
-      SmartDialog.showToast('账号未登录');
+  /// 点赞：与横屏视频页同一套接口，状态一并回填到当前这条
+  Future<void> onLike() => engage.actionLikeVideo();
+
+  /// 单击画面：下方信息栏 + 右侧互动栏一起淡出/淡入
+  void toggleOverlay() => overlayVisible.toggle();
+
+  /// 右上角「竖屏设置」：先让界面可见，再弹面板
+  void openSettings(BuildContext context) {
+    overlayVisible.value = true;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black45,
+      isScrollControlled: true,
+      builder: (_) => VerticalFeedSettingsSheet(controller: this),
+    );
+  }
+
+  /// 换画质：这次的选择后面几条也沿用，重取播放地址后把进度还原回去
+  void selectQuality(int qn) {
+    if (switching.value || manualQa == qn) return;
+    manualQa = qn;
+    unawaited(_replayCurrent());
+  }
+
+  Future<void> _replayCurrent() async {
+    final index = currentIndex.value;
+    final position = plPlayerController.position.value;
+    await play(index);
+    if (_closed || index != currentIndex.value) return;
+    if (itemError.value != null) return;
+    if (position > 500) unawaited(seekTo(position));
+  }
+
+  /// 投币：直接弹横屏那套硬币面板
+  void actionCoin() {
+    if (engage.bvid == null) {
+      SmartDialog.showToast('视频信息尚未就绪');
       return;
     }
-    final res = await VideoHttp.likeVideo(bvid: bvid, type: !video.liked);
-    switch (res) {
-      case Success(:final response):
-        video.liked = !video.liked;
-        videos.refresh();
-        SmartDialog.showToast(response);
-      case Error(:final errMsg):
-        SmartDialog.showToast(errMsg ?? '操作失败');
-      default:
-        break;
+    engage.actionCoinVideo();
+  }
+
+  /// 收藏：点按走快速收藏/收藏夹面板，长按一定弹面板（与横屏一致）
+  void actionFav(BuildContext context, {bool isLongPress = false}) {
+    if (engage.bvid == null || engage.aid == null) {
+      SmartDialog.showToast('视频信息尚未就绪');
+      return;
     }
+    engage.showFavBottomSheet(context, isLongPress: isLongPress);
   }
 
   Future<void> onFollow() async {

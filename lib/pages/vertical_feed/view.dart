@@ -146,6 +146,16 @@ class _TopBar extends StatelessWidget {
                   size: 22,
                 ),
               ),
+              // 竖屏设置放右上角：弹幕、画质、换一批都在这里
+              IconButton(
+                tooltip: '竖屏设置',
+                onPressed: () => controller.openSettings(context),
+                icon: const Icon(
+                  Icons.settings_outlined,
+                  color: Colors.white,
+                  size: 22,
+                ),
+              ),
             ],
           ),
         ),
@@ -196,17 +206,26 @@ class _FeedItemPage extends StatelessWidget {
       }
       final video = controller.videos[index];
       final active = controller.currentIndex.value == index;
+      final visible = controller.overlayVisible.value;
+      final isEnd = controller.end.value;
+      // 互动状态以 engage 的 Rx 为准：投币/收藏完右侧栏文字跟着变
+      final engage = controller.engage;
+      final liked = engage.hasLike.value;
+      final coinNum = engage.coinNum.value;
+      final hasFav = engage.hasFav.value;
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
+        // 单击只切界面显隐：不打断播放，画面立刻干净
         onTap: () {
           if (!active) return;
           feedBack();
-          controller.togglePlay();
+          controller.toggleOverlay();
         },
+        // 双击＝播放/暂停（点赞改走右侧按钮）
         onDoubleTap: () {
           if (!active) return;
           feedBack();
-          controller.onLike();
+          controller.togglePlay();
         },
         child: Stack(
           fit: StackFit.expand,
@@ -219,12 +238,73 @@ class _FeedItemPage extends StatelessWidget {
             if (active) _bufferingIndicator(),
             if (active) _pausedIndicator(),
             if (active) _errorOverlay(),
-            _BottomInfo(controller: controller, video: video, active: active),
-            _ActionRail(controller: controller, video: video, active: active),
+            _bottomArea(
+              context,
+              video,
+              active: active,
+              visible: visible,
+              isEnd: isEnd,
+              liked: liked,
+              coinNum: coinNum,
+              hasFav: hasFav,
+            ),
           ],
         ),
       );
     });
+  }
+
+  /// 底部整块（右侧互动栏 + 信息栏）：一起出现一起淡出，
+  /// 信息栏因此能占满整行宽度，不再给右侧图标让位。
+  Widget _bottomArea(
+    BuildContext context,
+    FeedVideo video, {
+    required bool active,
+    required bool visible,
+    required bool isEnd,
+    required bool liked,
+    required int coinNum,
+    required bool hasFav,
+  }) {
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 0,
+      child: SafeArea(
+        top: false,
+        child: IgnorePointer(
+          ignoring: !visible,
+          child: AnimatedOpacity(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+            opacity: visible ? 1 : 0,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 8, bottom: 6),
+                  child: _ActionRail(
+                    controller: controller,
+                    video: video,
+                    active: active,
+                    liked: liked,
+                    coinNum: coinNum,
+                    hasFav: hasFav,
+                  ),
+                ),
+                _BottomInfo(
+                  controller: controller,
+                  video: video,
+                  active: active,
+                  isEnd: isEnd,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _cover(FeedVideo video) {
@@ -424,54 +504,60 @@ class _ActionRail extends StatelessWidget {
     required this.controller,
     required this.video,
     required this.active,
+    required this.liked,
+    required this.coinNum,
+    required this.hasFav,
   });
 
   final VerticalFeedController controller;
   final FeedVideo video;
   final bool active;
+  final bool liked;
+  final int coinNum;
+  final bool hasFav;
 
   @override
   Widget build(BuildContext context) {
-    return Positioned(
-      right: 8,
-      bottom: 132,
-      child: IgnorePointer(
-        ignoring: !active,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _upAvatar(context),
-            const SizedBox(height: 18),
-            _RailButton(
-              icon: video.liked
-                  ? Icons.thumb_up_rounded
-                  : Icons.thumb_up_outlined,
-              color: video.liked ? const Color(0xFFFB7299) : Colors.white,
-              label: _formatCount(video.likeCount),
-              onTap: controller.onLike,
-            ),
-            _RailButton(
-              icon: Icons.monetization_on_outlined,
-              label: '投币',
-              onTap: controller.openVideoPage,
-            ),
-            _RailButton(
-              icon: Icons.star_border_rounded,
-              label: '收藏',
-              onTap: controller.openVideoPage,
-            ),
-            _RailButton(
-              icon: Icons.share_outlined,
-              label: '分享',
-              onTap: controller.onShare,
-            ),
-            _RailButton(
-              icon: Icons.mode_comment_outlined,
-              label: _formatCount(video.danmakuCount),
-              onTap: () => _openReply(context, video),
-            ),
-          ],
-        ),
+    return IgnorePointer(
+      ignoring: !active,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _upAvatar(context),
+          const SizedBox(height: 18),
+          _RailButton(
+            icon: liked ? Icons.thumb_up_rounded : Icons.thumb_up_outlined,
+            color: liked ? const Color(0xFFFB7299) : Colors.white,
+            label: _formatCount(video.likeCount),
+            onTap: controller.onLike,
+          ),
+          // 投币/收藏：弹的是横屏视频页同一个面板，不再跳回视频页
+          _RailButton(
+            icon: coinNum > 0
+                ? Icons.monetization_on_rounded
+                : Icons.monetization_on_outlined,
+            color: coinNum > 0 ? const Color(0xFFFB7299) : Colors.white,
+            label: coinNum > 0 ? '已投币' : '投币',
+            onTap: controller.actionCoin,
+          ),
+          _RailButton(
+            icon: hasFav ? Icons.star_rounded : Icons.star_border_rounded,
+            color: hasFav ? const Color(0xFFFB7299) : Colors.white,
+            label: hasFav ? '已收藏' : '收藏',
+            onTap: () => controller.actionFav(context),
+            onLongPress: () => controller.actionFav(context, isLongPress: true),
+          ),
+          _RailButton(
+            icon: Icons.share_outlined,
+            label: '分享',
+            onTap: controller.onShare,
+          ),
+          _RailButton(
+            icon: Icons.mode_comment_outlined,
+            label: _formatCount(video.danmakuCount),
+            onTap: () => _openReply(context, video),
+          ),
+        ],
       ),
     );
   }
@@ -582,12 +668,14 @@ class _RailButton extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onTap,
+    this.onLongPress,
     this.color = Colors.white,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final Color color;
 
   @override
@@ -598,6 +686,12 @@ class _RailButton extends StatelessWidget {
         feedBack();
         onTap();
       },
+      onLongPress: onLongPress == null
+          ? null
+          : () {
+              feedBack();
+              onLongPress!();
+            },
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 7),
         child: Column(
@@ -630,116 +724,118 @@ class _BottomInfo extends StatelessWidget {
     required this.controller,
     required this.video,
     required this.active,
+    required this.isEnd,
   });
 
   final VerticalFeedController controller;
   final FeedVideo video;
   final bool active;
+  final bool isEnd;
 
   @override
   Widget build(BuildContext context) {
-    return Positioned(
-      left: 0,
-      right: 0,
-      bottom: 0,
-      child: SafeArea(
-        top: false,
-        child: IgnorePointer(
-          ignoring: !active,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 0, 66, 8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (video.isVertical == true) ...[
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          border: Border.all(color: Colors.white54, width: 0.8),
-                          borderRadius: BorderRadius.circular(3),
-                        ),
-                        child: const Text(
-                          '竖屏',
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: Colors.white70,
-                            height: 1.2,
-                          ),
-                        ),
+    return IgnorePointer(
+      ignoring: !active,
+      child: Padding(
+        // 信息栏占满宽度：左右各留 14，不再给右侧互动栏让出 66
+        padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (video.isVertical == true) ...[
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Colors.white54, width: 0.8),
+                      borderRadius: BorderRadius.circular(3),
+                    ),
+                    child: const Text(
+                      '竖屏',
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: Colors.white70,
+                        height: 1.2,
                       ),
-                      const SizedBox(width: 6),
-                      const Text(
-                        '上下滑动切换',
-                        style: TextStyle(fontSize: 10, color: Colors.white38),
-                      ),
-                    ],
+                    ),
                   ),
-                  const SizedBox(height: 5),
+                  const SizedBox(width: 6),
+                  const Text(
+                    '上下滑动切换',
+                    style: TextStyle(fontSize: 10, color: Colors.white38),
+                  ),
                 ],
+              ),
+              const SizedBox(height: 5),
+            ],
+            Text(
+              video.title ?? '',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 15,
+                height: 1.3,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                const Icon(
+                  Icons.play_arrow_rounded,
+                  size: 14,
+                  color: Colors.white70,
+                ),
                 Text(
-                  video.title ?? '',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                  '${_formatCount(video.viewCount)} 播放',
                   style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 15,
-                    height: 1.3,
-                    fontWeight: FontWeight.w500,
+                    fontSize: 12,
+                    color: Colors.white70,
                   ),
                 ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.play_arrow_rounded,
-                      size: 14,
-                      color: Colors.white70,
-                    ),
-                    Text(
-                      '${_formatCount(video.viewCount)} 播放',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Colors.white70,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    const Icon(
-                      Icons.subtitles_outlined,
-                      size: 13,
-                      color: Colors.white70,
-                    ),
-                    Text(
-                      '${_formatCount(video.danmakuCount)} 弹幕',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Colors.white70,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        video.upName == null ? '' : '@${video.upName}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Colors.white70,
-                        ),
-                      ),
-                    ),
-                  ],
+                const SizedBox(width: 10),
+                const Icon(
+                  Icons.subtitles_outlined,
+                  size: 13,
+                  color: Colors.white70,
                 ),
-                const SizedBox(height: 8),
-                if (active) _FeedProgressBar(controller: controller),
+                Text(
+                  '${_formatCount(video.danmakuCount)} 弹幕',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Colors.white70,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    video.upName == null ? '' : '@${video.upName}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Colors.white70,
+                    ),
+                  ),
+                ),
               ],
             ),
-          ),
+            const SizedBox(height: 8),
+            if (active) _FeedProgressBar(controller: controller),
+            if (isEnd) ...[
+              const SizedBox(height: 6),
+              const Text(
+                '没有更多推荐了 · 点右上角换一批',
+                style: TextStyle(fontSize: 11, color: Colors.white38),
+              ),
+            ],
+          ],
         ),
       ),
     );
