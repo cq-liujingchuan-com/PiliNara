@@ -328,7 +328,6 @@ class _FeedItemPage extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _ControlBar(controller: controller, active: active),
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
@@ -353,6 +352,9 @@ class _FeedItemPage extends StatelessWidget {
                           ),
                         ],
                       ),
+                      // 进度条 / 高能条贴着发弹幕框上沿：在「xx播放 · xx弹幕」底下，
+                      // 不再浮到信息栏上面去
+                      _ControlBar(controller: controller, active: active),
                       _BottomBar(
                         controller: controller,
                         video: video,
@@ -968,12 +970,15 @@ class _ControlBar extends StatelessWidget {
       final playing = player.playerStatus.isPlaying;
       final speeding = player.longPressStatus.value;
       return Padding(
-        padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
+        // 竖向只留一点空，水平不缩：进度条、高能条要通栏铺到屏幕两边
+        padding: const EdgeInsets.only(top: 2),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Row(
               children: [
+                // 这一行（播放/暂停 + 时间）仍然内缩，只有进度条通栏
+                const SizedBox(width: 12),
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () {
@@ -1013,9 +1018,10 @@ class _ControlBar extends StatelessWidget {
                   ),
                 ],
                 const Spacer(),
+                const SizedBox(width: 12),
               ],
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: 4),
             if (active) _FeedProgressBar(controller: controller),
           ],
         ),
@@ -1024,7 +1030,7 @@ class _ControlBar extends StatelessWidget {
   }
 }
 
-/// 底部操作栏：发弹幕 + 弹幕开关 + 详情页，动作全走控制器里现成的方法
+/// 底部操作栏：发弹幕（输入框最右边带弹幕开关）+ 详情页，动作全走控制器里现成的方法
 class _BottomBar extends StatelessWidget {
   const _BottomBar({
     required this.controller,
@@ -1045,7 +1051,10 @@ class _BottomBar extends StatelessWidget {
         child: Row(
           children: [
             Expanded(
+              // 整条输入框都可点：点哪都唤起发弹幕面板，
+              // 只有最右边的弹幕开关把它拦下来自己处理
               child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
                 onTap: () {
                   if (!active) return;
                   feedBack();
@@ -1053,26 +1062,44 @@ class _BottomBar extends StatelessWidget {
                 },
                 child: Container(
                   height: 34,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
                   decoration: BoxDecoration(
                     color: Colors.white12,
                     borderRadius: BorderRadius.circular(17),
                   ),
-                  child: const Row(
+                  child: Row(
                     children: [
-                      Icon(
+                      const SizedBox(width: 12),
+                      const Icon(
                         Icons.edit_outlined,
                         size: 15,
                         color: Colors.white38,
                       ),
-                      SizedBox(width: 6),
-                      Text(
-                        '发弹幕',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Colors.white38,
+                      const SizedBox(width: 6),
+                      const Expanded(
+                        child: Text(
+                          '发弹幕',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: Colors.white38,
+                          ),
+                        ),
+                      ),
+                      // 分隔线 + 弹幕开关一起贴在输入框最右边
+                      Container(
+                        width: 0.5,
+                        height: 16,
+                        color: Colors.white24,
+                      ),
+                      Obx(
+                        () => _DanmakuToggle(
+                          on: controller.plPlayerController.enableShowDanmaku
+                              .value,
+                          onTap: () {
+                            feedBack();
+                            controller.toggleDanmaku();
+                          },
                         ),
                       ),
                     ],
@@ -1081,18 +1108,6 @@ class _BottomBar extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 4),
-            Obx(
-              () => _BottomIcon(
-                icon: Icons.subtitles_outlined,
-                label: '弹幕',
-                highlight:
-                    controller.plPlayerController.enableShowDanmaku.value,
-                onTap: () {
-                  feedBack();
-                  controller.toggleDanmaku();
-                },
-              ),
-            ),
             _BottomIcon(
               icon: Icons.open_in_new_rounded,
               label: '详情页',
@@ -1108,22 +1123,55 @@ class _BottomBar extends StatelessWidget {
   }
 }
 
+/// 发弹幕输入框最右边的弹幕开关：图标 + 底部小圆点表示当前开关状态
+class _DanmakuToggle extends StatelessWidget {
+  const _DanmakuToggle({required this.on, required this.onTap});
+
+  final bool on;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = on ? const Color(0xFFFB7299) : Colors.white38;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: SizedBox(
+        height: 34,
+        child: Padding(
+          padding: const EdgeInsets.only(left: 8, right: 12),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.subtitles_outlined, size: 17, color: color),
+              const SizedBox(height: 2),
+              Container(
+                width: 4,
+                height: 4,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _BottomIcon extends StatelessWidget {
   const _BottomIcon({
     required this.icon,
     required this.label,
     required this.onTap,
-    this.highlight = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
-  final bool highlight;
 
   @override
   Widget build(BuildContext context) {
-    final color = highlight ? const Color(0xFFFB7299) : Colors.white;
+    const color = Colors.white;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
@@ -1135,7 +1183,7 @@ class _BottomIcon extends StatelessWidget {
           children: [
             Icon(icon, size: 20, color: color),
             const SizedBox(height: 1),
-            Text(label, style: TextStyle(fontSize: 9, color: color)),
+            Text(label, style: const TextStyle(fontSize: 9, color: color)),
           ],
         ),
       ),
