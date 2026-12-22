@@ -5,6 +5,14 @@
 ## [Unreleased]
 之后规划的功能和修复会记录在这里,等到正式发布后再移到下面对应的版本里（画饼.
 
+## 2.3.8 - 2026-12-22
+
+修复每次起播日志刷 `Error parsing option reconnect (option not found)` 的问题。
+
+### Fixed
+
+- **MPV 网络重连参数**：`stream-lavf-o` 的值本身是逗号分隔的 key=value 列表，之前放在 `Media.extras` 里会被 media_kit 拼进 `loadfile` 文件级选项串，逗号被当成选项分隔符，拆出 `reconnect=1`、`reconnect_streamed=1`、`reconnect_delay_max=3` 三个不存在的顶层选项，MPV 每次起播都报 option not found，断流重连实际也从未生效。现在改为在创建播放器时作为 mpv 全局选项设置，参数能被完整解析，网络重连与 12s 超时真正生效。
+
 ## 2.3.7 - 2026-12-22
 
 修复软件更新无法走代理下载的问题，代理配置修改后立即生效，无需重启。

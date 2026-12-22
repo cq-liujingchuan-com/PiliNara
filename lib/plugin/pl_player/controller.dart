@@ -1244,6 +1244,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final opt = {
       'video-sync': Pref.videoSync,
       if (Platform.isAndroid) 'ao': Pref.audioOutput,
+      // 网络容错：mpv 默认 network-timeout 是 60s，TLS 握手一旦卡住
+      // （日志里的 mbedtls_ssl_handshake -0x7280 就是握手超时），
+      // 画面会一直转圈到一分钟才报错。收紧到 12s 并允许断流重连，
+      // 让 mpv 尽快失败重来，配合上层「卡住自动重拉」才不会僵住。
+      //
+      // stream-lavf-o 的值本身是逗号分隔的 key=value 列表，必须作为
+      // mpv 全局选项设置：media_kit 的 Media.extras 会拼进 loadfile 的
+      // 文件级选项串，那里逗号是选项分隔符，会被拆成 reconnect=1 等
+      // 不存在的顶层选项（日志刷 "Error parsing option reconnect"）。
+      'stream-lavf-o':
+          'rw_timeout=12000000,reconnect=1,reconnect_streamed=1,'
+          'reconnect_delay_max=3',
     };
     final autosync = Pref.autosync;
     if (autosync != '0') {
@@ -1328,15 +1340,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         ...liveBuffer
       else
         ...buffer,
-      // 网络容错：mpv 默认 network-timeout 是 60s，TLS 握手一旦卡住
-      // （日志里的 mbedtls_ssl_handshake -0x7280 就是握手超时），
-      // 画面会一直转圈到一分钟才报错。收紧到 12s 并允许断流重连，
-      // 让 mpv 尽快失败重来，配合上层「卡住自动重拉」才不会僵住。
+      // 网络容错：配合初始化时的 stream-lavf-o，TLS 握手/读超时收紧到 12s
       if (dataSource is! FileSource) ...{
         'network-timeout': '12',
-        'stream-lavf-o':
-            'rw_timeout=12000000,reconnect=1,reconnect_streamed=1,'
-            'reconnect_delay_max=3',
       },
       // 直播返回的流可能仍包含视频轨，按当前音频模式选择文件级视频轨。
       'vid': onlyPlayAudio.value ? 'no' : 'auto',
