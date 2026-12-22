@@ -278,6 +278,11 @@ class VerticalFeedController extends GetxController {
             video.aid ??= response.aid;
             // 投币上限要看自制/转载，详情里带了就用上
             video.copyright = response.copyright ?? video.copyright;
+            // 评论数只有详情接口给（评论区头部用的同一个 stat.reply）
+            if (response.stat?.reply != null) {
+              video.replyCount = response.stat?.reply;
+              videos.refresh();
+            }
             if (video.duration <= 0) {
               video.duration = response.duration ?? 0;
             }
@@ -399,14 +404,21 @@ class VerticalFeedController extends GetxController {
       final res = await VideoHttp.videoIntro(bvid: bvid);
       if (_closed) return;
       if (res case Success(:final response)) {
+        final reply = response.stat?.reply;
         final face = response.owner?.face;
         video.copyright = response.copyright ?? video.copyright;
+        var changed = false;
+        if (reply != null) {
+          video.replyCount = reply;
+          changed = true;
+        }
         if (face != null && face.isNotEmpty) {
           video
             ..upAvatar = face
             ..upMid ??= response.owner?.mid;
-          videos.refresh();
+          changed = true;
         }
+        if (changed) videos.refresh();
       }
     } catch (_) {}
   }
@@ -563,7 +575,8 @@ class VerticalFeedController extends GetxController {
 
   Future<void> _replayCurrent() async {
     final index = currentIndex.value;
-    final position = plPlayerController.position.value;
+    // position 是秒，seekTo 收毫秒
+    final position = plPlayerController.position.value * 1000;
     await play(index);
     if (_closed || index != currentIndex.value) return;
     if (itemError.value != null) return;

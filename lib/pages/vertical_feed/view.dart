@@ -137,15 +137,6 @@ class _TopBar extends StatelessWidget {
                   ),
                 ),
               ),
-              IconButton(
-                tooltip: '换一批',
-                onPressed: controller.onRefresh,
-                icon: const Icon(
-                  Icons.refresh_rounded,
-                  color: Colors.white,
-                  size: 22,
-                ),
-              ),
               // 竖屏设置放右上角：弹幕、画质、换一批都在这里
               IconButton(
                 tooltip: '竖屏设置',
@@ -181,7 +172,7 @@ class _ShortListHint extends StatelessWidget {
             borderRadius: BorderRadius.circular(8),
           ),
           child: const Text(
-            '推荐流只拿到 1 条视频，暂时没得翻 · 点右上角「换一批」',
+            '推荐流只拿到 1 条视频，暂时没得翻 · 右上角设置里可换一批',
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.white70, fontSize: 12),
           ),
@@ -554,7 +545,11 @@ class _ActionRail extends StatelessWidget {
           ),
           _RailButton(
             icon: Icons.mode_comment_outlined,
-            label: _formatCount(video.danmakuCount),
+            // 评论数跟点开的评论列表同源（详情 stat.reply），
+            // 别再拿弹幕数顶上去，两边看着对不上
+            label: video.replyCount == null
+                ? '评论'
+                : _formatCount(video.replyCount),
             onTap: () => _openReply(context, video),
           ),
         ],
@@ -831,7 +826,7 @@ class _BottomInfo extends StatelessWidget {
             if (isEnd) ...[
               const SizedBox(height: 6),
               const Text(
-                '没有更多推荐了 · 点右上角换一批',
+                '没有更多推荐了 · 右上角设置里可换一批',
                 style: TextStyle(fontSize: 11, color: Colors.white38),
               ),
             ],
@@ -851,7 +846,8 @@ class _FeedProgressBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final player = controller.plPlayerController;
     return Obx(() {
-      final position = player.position.value;
+      // position/duration 都是秒，这里统一换成毫秒给格式化用
+      final position = player.position.value * 1000;
       final duration = player.duration.value * 1000;
       return Column(
         mainAxisSize: MainAxisSize.min,

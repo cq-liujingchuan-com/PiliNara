@@ -16,6 +16,7 @@ class FeedVideo {
     this.viewCount,
     this.danmakuCount,
     this.likeCount,
+    this.replyCount,
     this.duration = 0,
     this.isFollowed = false,
     this.copyright = 1,
@@ -37,6 +38,11 @@ class FeedVideo {
   int? viewCount;
   int? danmakuCount;
   int? likeCount;
+
+  /// 评论数：评论按钮上显示的就是它，和点开的评论列表同一个来源
+  /// （详情接口的 stat.reply）。推荐流卡片不一定带，取详情后回填。
+  int? replyCount;
+
   int duration;
 
   bool isFollowed;
@@ -71,6 +77,7 @@ class FeedVideo {
     viewCount: item.stat.view,
     danmakuCount: item.stat.danmu,
     likeCount: item.stat.like,
+    replyCount: item.stat.reply,
     duration: item.duration < 0 ? 0 : item.duration,
     isFollowed: item.isFollowed,
   );
@@ -89,6 +96,7 @@ class FeedVideo {
     viewCount: detail.stat?.view,
     danmakuCount: detail.stat?.danmaku,
     likeCount: detail.stat?.like,
+    replyCount: detail.stat?.reply,
     duration: detail.duration ?? 0,
     copyright: detail.copyright ?? 1,
   );
