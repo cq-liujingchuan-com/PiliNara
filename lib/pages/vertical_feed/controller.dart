@@ -47,6 +47,11 @@ class VerticalFeedController extends GetxController {
   /// 界面（下方信息栏 + 右侧互动栏）是否可见：单击画面切换
   final RxBool overlayVisible = RxBool(true);
 
+  /// 双指放大倍率：1.0＝原样，画面缩放不带动进度条和信息栏
+  final RxDouble zoomScale = 1.0.obs;
+  static const double maxZoom = 3;
+  double _zoomBase = 1;
+
   /// 竖屏设置面板里的画质数据：取到播放地址后回填
   final RxList<FormatItem> formats = <FormatItem>[].obs;
   final Rx<List<int>> availableQa = Rx<List<int>>(<int>[]);
@@ -483,6 +488,8 @@ class VerticalFeedController extends GetxController {
     currentIndex.value = index;
     itemError.value = null;
     dmTrend.value = <double>[];
+    // 翻到新视频一律回到原大，别让上一条的放大倍率跟过来
+    resetZoom();
     unawaited(play(index));
     // 后面不足 prefetchAhead 条就续拉，保持「一直能往下滑」
     _maybePrefetch();
@@ -550,6 +557,22 @@ class VerticalFeedController extends GetxController {
   void setLongPressSpeed(bool pressed) {
     unawaited(plPlayerController.setLongPressStatus(pressed));
   }
+
+  /// 双指放大：在按下时的倍率上乘缩放比，封顶 [maxZoom]，缩到 1 以下按原样
+  void beginZoom() => _zoomBase = zoomScale.value;
+
+  void updateZoom(double scale, {int pointerCount = 2}) {
+    // 单指拖动留给 PageView 上下翻页，只有两指才认作缩放
+    if (pointerCount < 2) return;
+    zoomScale.value = (_zoomBase * scale).clamp(1.0, maxZoom);
+  }
+
+  /// 松手：已经缩回接近原大就直接归位，不留 1.02 这种别扭倍率
+  void endZoom() {
+    if (zoomScale.value < 1.05) resetZoom();
+  }
+
+  void resetZoom() => zoomScale.value = 1;
 
   /// 发弹幕：走视频页同一个弹幕发送页，发完直接进弹幕轨道
   void openDanmakuInput(BuildContext context) {

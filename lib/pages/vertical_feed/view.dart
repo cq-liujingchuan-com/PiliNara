@@ -237,6 +237,22 @@ class _FeedItemPage extends StatelessWidget {
           if (!active) return;
           controller.setLongPressSpeed(false);
         },
+        // 双指放大/缩小：单指留给 PageView 翻页，两指才缩放
+        onScaleStart: (_) {
+          if (!active) return;
+          controller.beginZoom();
+        },
+        onScaleUpdate: (details) {
+          if (!active) return;
+          controller.updateZoom(
+            details.scale,
+            pointerCount: details.pointerCount,
+          );
+        },
+        onScaleEnd: (_) {
+          if (!active) return;
+          controller.endZoom();
+        },
         child: LayoutBuilder(
           builder: (context, constraints) {
             // 上视频下信息：横屏视频按截图在上半屏留黑边，竖屏视频多占一点
@@ -246,25 +262,73 @@ class _FeedItemPage extends StatelessWidget {
               children: [
                 SizedBox(
                   height: videoHeight,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      _cover(video),
-                      // 播放器还没切到这条视频时先留封面，别让上一条的画面顶着
-                      if (active && controller.isPlayerOnVideo(index))
-                        _playerLayer(),
-                      if (active)
-                        LayoutBuilder(
-                          builder: (context, box) => _danmakuLayer(
-                            context,
-                            video,
-                            box.biggest,
+                  // 放大只放大画面本身：进度条、信息栏、底部操作栏都不跟着动
+                  child: ClipRect(
+                    child: Obx(() {
+                      final zoom = controller.zoomScale.value;
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Transform.scale(
+                            scale: zoom,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                _cover(video),
+                                // 播放器还没切到这条视频时先留封面，
+                                // 别让上一条的画面顶着
+                                if (active && controller.isPlayerOnVideo(index))
+                                  _playerLayer(),
+                                if (active)
+                                  LayoutBuilder(
+                                    builder: (context, box) => _danmakuLayer(
+                                      context,
+                                      video,
+                                      box.biggest,
+                                    ),
+                                  ),
+                                if (active) _bufferingIndicator(),
+                                if (active) _pausedIndicator(),
+                                if (active) _errorOverlay(),
+                              ],
+                            ),
                           ),
-                        ),
-                      if (active) _bufferingIndicator(),
-                      if (active) _pausedIndicator(),
-                      if (active) _errorOverlay(),
-                    ],
+                          if (zoom > 1.01)
+                            Align(
+                              alignment: Alignment.bottomLeft,
+                              child: Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 10,
+                                  bottom: 8,
+                                ),
+                                child: GestureDetector(
+                                  onTap: () {
+                                    feedBack();
+                                    controller.resetZoom();
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black54,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Text(
+                                      '×${zoom.toStringAsFixed(1)} · 点此恢复',
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        color: Colors.white70,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    }),
                   ),
                 ),
                 _ControlBar(controller: controller, active: active),
@@ -514,6 +578,16 @@ class _ActionRail extends StatelessWidget {
             label: _formatCount(video.likeCount),
             onTap: controller.onLike,
           ),
+          // 评论跟在点赞下面，和竖屏播放页的排法一致
+          _RailButton(
+            icon: Icons.mode_comment_outlined,
+            // 评论数跟点开的评论列表同源（详情 stat.reply），
+            // 别再拿弹幕数顶上去，两边看着对不上
+            label: video.replyCount == null
+                ? '评论'
+                : _formatCount(video.replyCount),
+            onTap: () => _openReply(context, video),
+          ),
           // 投币/收藏：弹的是横屏视频页同一个面板，不再跳回视频页
           _RailButton(
             icon: coinNum > 0
@@ -534,15 +608,6 @@ class _ActionRail extends StatelessWidget {
             icon: Icons.share_outlined,
             label: '分享',
             onTap: controller.onShare,
-          ),
-          _RailButton(
-            icon: Icons.mode_comment_outlined,
-            // 评论数跟点开的评论列表同源（详情 stat.reply），
-            // 别再拿弹幕数顶上去，两边看着对不上
-            label: video.replyCount == null
-                ? '评论'
-                : _formatCount(video.replyCount),
-            onTap: () => _openReply(context, video),
           ),
         ],
       ),
@@ -1004,41 +1069,18 @@ class _FeedProgressBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final player = controller.plPlayerController;
-    return Obx(() {
-      // position/duration 都是秒，这里统一换成毫秒给格式化用
-      final position = player.position.value * 1000;
-      final duration = player.duration.value * 1000;
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // 复用播放页那条进度条：进度、缓冲、分段、看点、高能条同一份代码
-          // 进度条内部自己就套了 Obx，外面再包一层不读任何 Rx 的 Obx，
-          // GetX 会直接抛 improper use of a GetX，这里不要包。
-          PlPlayerProgressBar(
-            controller: player,
-            dmTrend: controller.dmTrend,
-            interactive: true,
-            barHeight: 4,
-            thumbRadius: 5,
-            color: const Color(0xFFFB7299),
-          ),
-          const SizedBox(height: 4),
-          Row(
-            children: [
-              Text(
-                _formatDuration(position),
-                style: const TextStyle(fontSize: 11, color: Colors.white70),
-              ),
-              const Spacer(),
-              Text(
-                _formatDuration(duration),
-                style: const TextStyle(fontSize: 11, color: Colors.white70),
-              ),
-            ],
-          ),
-        ],
-      );
-    });
+    // 复用播放页那条进度条：进度、缓冲、分段、看点、高能条同一份代码。
+    // 它内部自己套了 Obx 读进度，外面再包一层就是每 250ms 重建一次整条，
+    // 而且外面这层若一个 Rx 都不读，GetX 还会抛 improper use of a GetX。
+    // 时间显示只在 _ControlBar 顶部那行，这里不要再重复一遍。
+    return PlPlayerProgressBar(
+      controller: player,
+      dmTrend: controller.dmTrend,
+      interactive: true,
+      barHeight: 4,
+      thumbRadius: 5,
+      color: const Color(0xFFFB7299),
+    );
   }
 }
 
