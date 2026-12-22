@@ -11,6 +11,7 @@ import 'package:PiliPlus/pages/vertical_feed/widgets/settings_sheet.dart';
 import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
+import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/danmaku_density_trend.dart';
@@ -104,6 +105,12 @@ class VerticalFeedController extends GetxController {
   /// 进来后是否滑到过别的视频；滑过就得把播放器换回视频页自己那条
   bool _switchedAway = false;
 
+  /// 播完自动切下一个：completed 只开一次门，回到非 completed（自动下一条/
+  /// 重播/手动续播）再重新上膛，防止旧视频残留的 completed 误触发
+  bool _autoNextArmed = false;
+  bool _autoNextHookInstalled = false;
+  Timer? _autoNextDebounce;
+
   FeedVideo? get currentVideo {
     final index = currentIndex.value;
     return index >= 0 && index < videos.length ? videos[index] : null;
@@ -146,6 +153,8 @@ class VerticalFeedController extends GetxController {
   void onClose() {
     _closed = true;
     _playToken++;
+    _autoNextDebounce?.cancel();
+    plPlayerController.removeStatusLister(_onPlayerStatus);
     if (_fromPlayer) {
       // 播放器本来属于常规视频页：正常退出时什么都不动，
       // 不暂停、不 dispose，进度和播放状态原样留在播放器里。
@@ -440,8 +449,48 @@ class VerticalFeedController extends GetxController {
       width: target.width,
       height: target.height,
     );
+    _installAutoNextHook();
     unawaited(_loadDmTrend(video, data.timeLength ?? 0));
     _armStallWatchdog(token);
+  }
+
+  /// 播完自动切下一个：监听播放器状态，completed 后停 300ms（留个完成瞬间）
+  /// 再平滑翻到下一页；下一页走既有 onPageChanged -> play 流程，无需新起播逻辑
+  void _installAutoNextHook() {
+    if (_autoNextHookInstalled) return;
+    _autoNextHookInstalled = true;
+    plPlayerController.addStatusLister(_onPlayerStatus);
+  }
+
+  void _onPlayerStatus(PlayerStatus status) {
+    if (_closed) return;
+    if (status == PlayerStatus.completed) {
+      if (_autoNextArmed) return;
+      _autoNextArmed = true;
+      _autoNextDebounce?.cancel();
+      _autoNextDebounce = Timer(const Duration(milliseconds: 300), () {
+        _autoNextDebounce = null;
+        if (_closed) return;
+        final next = currentIndex.value + 1;
+        if (next >= videos.length) {
+          // 已经是最后一条：先续拉，拉到了会在列表尾部补上（用户可手动滑过去）
+          unawaited(loadMore());
+          return;
+        }
+        if (pageController.hasClients) {
+          unawaited(
+            pageController.animateToPage(
+              next,
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOut,
+            ),
+          );
+        }
+      });
+      return;
+    }
+    // 回到非 completed：重新上膛，让下一条播完还能继续触发
+    _autoNextArmed = false;
   }
 
   /// 推荐流卡片没有 UP 头像，补一次详情接口；失败就继续用首字母兜底
