@@ -9,6 +9,7 @@ import 'package:PiliPlus/common/widgets/gesture/horizontal_drag_gesture_recogniz
 import 'package:PiliPlus/common/widgets/image_grid/image_grid_view.dart'
     show ImageGridView, ImageModel;
 import 'package:PiliPlus/http/fav.dart';
+import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models/common/sponsor_block/skip_type.dart';
 import 'package:PiliPlus/pages/common/slide/common_slide_page.dart';
@@ -267,16 +268,24 @@ List<SettingsModel> get extraSettings => [
     leading: Icon(Icons.more_time_outlined),
     onTap: _showReplyDelayDialog,
   ),
-  const SplitModel(
-    normalModel: NormalModel.split(
+  SplitModel(
+    normalModel: const NormalModel.split(
       title: '设置代理',
-      subtitle: '设置代理 host:port',
+      subtitle: '设置代理 host:port，软件更新走代理下载',
       leading: Icon(Icons.airplane_ticket_outlined),
     ),
     switchModel: SwitchModel.split(
       defaultVal: false,
       setKey: SettingBoxKey.enableSystemProxy,
       onTap: _showProxyDialog,
+      onChanged: (val) {
+        if (val && Request.proxyConfig == null) {
+          SmartDialog.showToast('请点击「设置代理」填写 host 和 port');
+          return;
+        }
+        Request.applyNetworkSettings();
+        if (val) SmartDialog.showToast('代理已开启');
+      },
     ),
   ),
   NormalModel(
@@ -547,7 +556,7 @@ void _showProxyDialog(BuildContext context) {
             initialValue: systemProxyHost,
             decoration: const InputDecoration(
               isDense: true,
-              labelText: '请输入Host，使用 . 分割',
+              labelText: 'Host（如 127.0.0.1 或 127.0.0.1:7890）',
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.all(Radius.circular(6)),
               ),
@@ -560,7 +569,7 @@ void _showProxyDialog(BuildContext context) {
             keyboardType: TextInputType.number,
             decoration: const InputDecoration(
               isDense: true,
-              labelText: '请输入Port',
+              labelText: 'Port（如 7890，可留空由 Host 解析）',
               border: OutlineInputBorder(borderRadius: .all(.circular(6))),
             ),
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
@@ -577,15 +586,28 @@ void _showProxyDialog(BuildContext context) {
           ),
         ),
         TextButton(
-          onPressed: () {
+          onPressed: () async {
+            final proxy = Request.parseProxy(systemProxyHost, systemProxyPort);
+            if (proxy == null) {
+              SmartDialog.showToast(
+                '请输入正确的代理 host 和 port，例如 127.0.0.1 和 7890',
+              );
+              return;
+            }
             Get.back();
-            GStorage.setting.put(
+            await GStorage.setting.put(
               SettingBoxKey.systemProxyHost,
-              systemProxyHost,
+              proxy.host,
             );
-            GStorage.setting.put(
+            await GStorage.setting.put(
               SettingBoxKey.systemProxyPort,
-              systemProxyPort,
+              proxy.port.toString(),
+            );
+            Request.applyNetworkSettings();
+            SmartDialog.showToast(
+              Pref.enableSystemProxy
+                  ? '代理已生效：${proxy.host}:${proxy.port}'
+                  : '已保存，开启代理开关后生效',
             );
           },
           child: const Text('确认'),

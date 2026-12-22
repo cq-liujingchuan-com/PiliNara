@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 import 'package:collection/collection.dart';
 import 'package:PiliPlus/build_config.dart';
 import 'package:PiliPlus/common/constants.dart';
+import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
@@ -143,7 +144,11 @@ abstract final class Update {
       // getReleases 全部线路失败会抛异常；以前这里静默吞掉，手动点检查更新
       // 遇到断网/镜像全挂时界面毫无反应，用户只会以为按钮坏了
       if (!isAuto) {
-        SmartDialog.showToast('检查更新失败，请检查网络后重试');
+        SmartDialog.showToast(
+          Request.proxyConfig == null
+              ? '检查更新失败，请检查网络，或到「设置 → 更多设置 → 设置代理」配置代理后重试'
+              : '检查更新失败，请检查网络或代理后重试',
+        );
       }
     }
   }

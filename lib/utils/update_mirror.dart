@@ -58,6 +58,9 @@ abstract final class UpdateMirror {
   /// 所有候选并行探测，坏镜像不会把好镜像堵在后面。
   static Future<String> pickAsset(String rawUrl) async {
     if (rawUrl.isEmpty || !enabled) return rawUrl;
+    // 已开启代理时优先走代理直连 GitHub：第三方镜像中转会绕过代理，
+    // 可用性和内容完整性也不如官方源；代理不可用时下载流程还会回退镜像
+    if (Request.proxyConfig != null) return rawUrl;
     final alive = _alive;
     if (alive == '') return rawUrl;
     if (alive != null) return '$alive$rawUrl';

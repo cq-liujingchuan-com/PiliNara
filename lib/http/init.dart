@@ -50,6 +50,57 @@ class Request {
     return dio;
   }
 
+  /// 当前生效的代理（开关打开且 host/port 合法时）
+  static ({String host, int port})? get proxyConfig {
+    if (!Pref.enableSystemProxy) return null;
+    return parseProxy(Pref.systemProxyHost, Pref.systemProxyPort);
+  }
+
+  /// 解析代理地址：兼容把 `host:port` 填在 Host 栏、带 http:// 前缀、
+  /// 端口两侧有多余空格等写法。解析失败返回 null。
+  static ({String host, int port})? parseProxy(
+    String rawHost,
+    String rawPort,
+  ) {
+    var host = rawHost.trim();
+    if (host.isEmpty) return null;
+    host = host.replaceFirst(RegExp(r'^[a-zA-Z][a-zA-Z0-9+.\-]*://'), '');
+    host = host.split('/').first;
+    var port = int.tryParse(rawPort.trim());
+    if (host.startsWith('[')) {
+      final end = host.indexOf(']');
+      if (end > 0) {
+        final rest = host.substring(end + 1);
+        if (rest.startsWith(':')) {
+          port ??= int.tryParse(rest.substring(1));
+        }
+        host = host.substring(0, end + 1);
+      }
+    } else {
+      final idx = host.lastIndexOf(':');
+      if (idx > 0 && host.indexOf(':') == idx) {
+        final maybePort = int.tryParse(host.substring(idx + 1));
+        if (maybePort != null) {
+          port ??= maybePort;
+          host = host.substring(0, idx);
+        }
+      }
+    }
+    host = host.trim();
+    if (host.isEmpty || port == null || port <= 0 || port > 65535) {
+      return null;
+    }
+    return (host: host, port: port);
+  }
+
+  /// 代理开关/地址变更后重建连接池，让新配置立即生效，无需重启
+  static void applyNetworkSettings() {
+    // 确保单例已初始化（否则 dio 还是 late 未赋值）
+    Request();
+    _networkChangeDebounce?.cancel();
+    _resetAdaptersForNetworkChange();
+  }
+
   factory Request() => _instance;
 
   /// 设置cookie
@@ -150,28 +201,23 @@ class Request {
   }
 
   static (IOHttpClientAdapter, ConnectionManager?) _createPool() {
-    final bool enableSystemProxy;
-    late final String systemProxyHost;
-    late final int? systemProxyPort;
-    if (Pref.enableSystemProxy) {
-      systemProxyHost = Pref.systemProxyHost;
-      systemProxyPort = int.tryParse(Pref.systemProxyPort);
-      enableSystemProxy = systemProxyPort != null && systemProxyHost.isNotEmpty;
-    } else {
-      enableSystemProxy = false;
-    }
+    final proxy = proxyConfig;
+    final bool enableSystemProxy = proxy != null;
+    final String proxyAddress = enableSystemProxy
+        ? '${proxy.host}:${proxy.port}'
+        : '';
 
     HttpClient createHttpClient() {
       final client = HttpClient()
         ..idleTimeout = const Duration(seconds: 15)
         ..autoUncompress = false; // Http2Adapter没有自动解压, 统一行为
       if (enableSystemProxy) {
-        client
-          ..findProxy = ((_) => 'PROXY $systemProxyHost:$systemProxyPort')
-          ..badCertificateCallback = (cert, host, port) => true;
-      } else if (Pref.badCertificateCallback) {
+        client.findProxy = (_) => 'PROXY $proxyAddress';
+      }
+      if (Pref.badCertificateCallback) {
         // 与 h2 通道的 onBadCertificate 保持一致：开启「忽略证书错误」时
-        // 降级到 http/1.1 的请求（如空降助手）也要放行，不能只有 h2 放行
+        // 降级到 http/1.1 的请求（如空降助手）也要放行，不能只有 h2 放行。
+        // 注意只有显式开启才放行：开代理不等于允许中间人证书
         client.badCertificateCallback = (cert, host, port) => true;
       }
       return client;
@@ -191,16 +237,19 @@ class Request {
             // 声明 h2+http/1.1 后，协商到 http/1.1 会抛 DioH2NotSupportedException，
             // 由 Http2Adapter 自动降级到 fallbackAdapter。
             supportedProtocols: const ['h2', 'http/1.1'],
-            onClientCreate: enableSystemProxy
-                ? (_, config) => config
-                    ..proxy = Uri(
-                      scheme: 'http',
-                      host: systemProxyHost,
-                      port: systemProxyPort,
-                    )
-                    ..onBadCertificate = (_) => true
-                : Pref.badCertificateCallback
-                ? (_, config) => config.onBadCertificate = (_) => true
+            onClientCreate: enableSystemProxy || Pref.badCertificateCallback
+                ? (_, config) {
+                    if (enableSystemProxy) {
+                      config.proxy = Uri(
+                        scheme: 'http',
+                        host: proxy.host,
+                        port: proxy.port,
+                      );
+                    }
+                    if (Pref.badCertificateCallback) {
+                      config.onBadCertificate = (_) => true;
+                    }
+                  }
                 : null,
           )
         : null;

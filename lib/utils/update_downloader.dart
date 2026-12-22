@@ -115,20 +115,28 @@ abstract final class UpdateDownloader {
     required String targetPath,
   }) async {
     state.progress.value = const _DownloadProgress(phase: '正在检测下载线路…');
+    final viaProxy = Request.proxyConfig != null;
     // 直连 release 附件在国内常常只有几十 KB/s：先探镜像，探到就走镜像，
-    // 镜像下载失败再退回 GitHub 直连
+    // 镜像下载失败再退回 GitHub 直连。开了代理则相反：优先经代理直连
+    // GitHub（软件更新要走代理才能下），代理失败再退回镜像。
     final mirror = await UpdateMirror.pickAsset(url);
     if (state.cancelled) return (cancelled: true, error: null);
-    final sources = <String>[
+    final sources = <String>{
+      if (viaProxy) url,
       if (mirror != url) mirror,
-      url,
-    ];
+      if (viaProxy) ...UpdateMirror.prefixes.map((prefix) => '$prefix$url'),
+      if (!viaProxy) url,
+    }.toList();
     String? lastError;
     for (final source in sources) {
       if (state.cancelled) return (cancelled: true, error: null);
       final fromMirror = source != url;
       state.progress.value = _DownloadProgress(
-        phase: fromMirror ? '正在从镜像线路下载…' : '正在从 GitHub 下载…',
+        phase: fromMirror
+            ? '正在从镜像线路下载…'
+            : viaProxy
+            ? '正在通过代理从 GitHub 下载…'
+            : '正在从 GitHub 下载…',
       );
       try {
         await _downloadFrom(state, source, targetPath);
@@ -405,7 +413,10 @@ abstract final class UpdateDownloader {
               Text(message),
               const SizedBox(height: 8),
               Text(
-                '可以重试，或用浏览器打开原始下载链接手动下载。',
+                Request.proxyConfig == null
+                    ? '可以重试；GitHub 直连不畅时，可在「设置 → 更多设置 → 设置代理」'
+                          '填写代理并开启后再试，也可以用浏览器打开原始链接手动下载。'
+                    : '可以重试，或检查代理是否可用；也可以用浏览器打开原始链接手动下载。',
                 style: TextStyle(
                   fontSize: 12,
                   color: theme.colorScheme.onSurfaceVariant,
