@@ -2629,16 +2629,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (checkCurrentState && _hasVideoOutput(player)) {
       return Future.value(true);
     }
+    // 上一次等待还没结束就再次进入：先收尾并取消旧订阅，
+    // 否则旧订阅被覆盖后永远不会 cancel（cancel_subscriptions）
+    _finishAutoAudioRestoreWait(false);
 
     final completer = _autoAudioRestoreCompleter = Completer<bool>();
-    final subscription = player.stream.videoParams.listen((_) {
+    _autoAudioRestoreSubscription = player.stream.videoParams.listen((_) {
       if (!_isAutoAudioRestoreCurrent(restoreGeneration)) {
         _finishAutoAudioRestoreWait(false);
       } else if (_hasVideoOutput(player)) {
         _finishAutoAudioRestoreWait(true);
       }
     });
-    _autoAudioRestoreSubscription = subscription;
     _autoAudioRestoreTimer = Timer(
       const Duration(seconds: 4),
       () => _finishAutoAudioRestoreWait(false),

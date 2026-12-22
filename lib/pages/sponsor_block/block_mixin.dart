@@ -155,7 +155,7 @@ mixin BlockMixin on GetxController {
       try {
         final effectiveIsBlock = isBlockSource ?? isBlock;
         final effectiveUseBlockConfig = useBlockConfig ?? effectiveIsBlock;
-        final duration = list.first.videoDuration ?? timeLength!;
+        final duration = list.first.videoDuration ?? timeLength ?? 0;
         _segmentSourceIsBlock = effectiveIsBlock;
         // segmentList
         _segmentList.addAll(
@@ -183,17 +183,19 @@ mixin BlockMixin on GetxController {
         );
 
         // _segmentProgressList
-        segmentProgressList.addAll(
-          _segmentList.map((e) {
-            double start = (e.segment.$1 / duration).clamp(0.0, 1.0);
-            double end = (e.segment.$2 / duration).clamp(0.0, 1.0);
-            return Segment(
-              start: start,
-              end: end,
-              color: blockConfig._getColor(e.segmentType),
-            );
-          }),
-        );
+        if (duration > 0) {
+          segmentProgressList.addAll(
+            _segmentList.map((e) {
+              double start = (e.segment.$1 / duration).clamp(0.0, 1.0);
+              double end = (e.segment.$2 / duration).clamp(0.0, 1.0);
+              return Segment(
+                start: start,
+                end: end,
+                color: blockConfig._getColor(e.segmentType),
+              );
+            }),
+          );
+        }
 
         if (_blockListener == null && (autoPlay || preInitPlayer)) {
           initSkip();

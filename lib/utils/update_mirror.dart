@@ -89,6 +89,7 @@ abstract final class UpdateMirror {
     // 底层 dio 是 late final，先确保单例已经建过
     Request();
     final token = CancelToken();
+    StreamSubscription<List<int>>? sub;
     try {
       final res = await Request.dio.get<ResponseBody>(
         url,
@@ -111,13 +112,15 @@ abstract final class UpdateMirror {
       if (body == null) return false;
       final bytes = <int>[];
       final done = Completer<void>();
-      late final StreamSubscription<List<int>> sub;
       sub = body.stream.listen(
         (chunk) {
-          bytes.addAll(chunk);
-          if (bytes.length >= 1024) {
-            unawaited(sub.cancel());
-            if (!done.isCompleted) done.complete();
+          // 镜像可能忽略 Range 直接回整包，最多只保留 1KB 用于魔数校验
+          final need = 1024 - bytes.length;
+          if (need > 0) {
+            bytes.addAll(chunk.length > need ? chunk.sublist(0, need) : chunk);
+          }
+          if (bytes.length >= 1024 && !done.isCompleted) {
+            done.complete();
           }
         },
         onDone: () {
@@ -129,12 +132,13 @@ abstract final class UpdateMirror {
         cancelOnError: true,
       );
       await done.future.timeout(const Duration(seconds: 6));
-      token.cancel();
       // 校验魔数：必须真的拿到安装包本体，而不是镜像返回的错误页/广告页
       return bytes.isNotEmpty && _checkMagic(bytes, url);
     } catch (_) {
-      token.cancel();
       return false;
+    } finally {
+      token.cancel();
+      await sub?.cancel();
     }
   }
 

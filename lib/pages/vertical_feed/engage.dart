@@ -169,7 +169,8 @@ class FeedEngageController extends GetxController
     if (res case Success(:final response)) {
       SmartDialog.showToast(newVal ? response : '取消赞');
       video.liked = newVal;
-      video.likeCount = (video.likeCount ?? 0) + (newVal ? 1 : -1);
+      final likeCount = (video.likeCount ?? 0) + (newVal ? 1 : -1);
+      video.likeCount = likeCount < 0 ? 0 : likeCount;
       if (identical(video, this.video)) hasLike.value = newVal;
       onChanged?.call();
     } else {

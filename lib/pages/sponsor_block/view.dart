@@ -399,7 +399,10 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
                 TextButton(
                   onPressed: () {
                     Get.back();
-                    _blockServer = _textController.text.trim();
+                    final input = _textController.text.trim();
+                    _blockServer = input.isEmpty
+                        ? HttpString.sponsorBlockBaseUrl
+                        : input;
                     setting.put(SettingBoxKey.blockServer, _blockServer);
                     AccountManager.blockServer = _blockServer;
                     _serverStatus.value = null;

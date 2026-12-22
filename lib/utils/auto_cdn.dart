@@ -108,6 +108,8 @@ abstract final class AutoCdn {
       _reload = reload;
     }
     if (!enabled) {
+      _owner = null;
+      _reload = null;
       _resetStallState();
       return;
     }
@@ -199,9 +201,9 @@ abstract final class AutoCdn {
     }
     final elapsed = now.difference(last);
     return switch (trigger) {
-      _Trigger.startup => true,
       _Trigger.stall => elapsed >= cooldown,
       _Trigger.openFailed => elapsed >= openFailedRetry,
+      _Trigger.startup => true,
     };
   }
 
@@ -218,7 +220,11 @@ abstract final class AutoCdn {
       return;
     }
     _running = true;
-    _lastAttempt = now;
+    // 启动测速只是预热选节点，不能占用卡顿/打开失败场景的冷却时间：
+    // 否则刚启动测过一次，几秒后播放卡顿会被 5 分钟冷却挡住
+    if (trigger != _Trigger.startup) {
+      _lastAttempt = now;
+    }
     CdnSpeedTester? tester;
     try {
       tester = CdnSpeedTester(

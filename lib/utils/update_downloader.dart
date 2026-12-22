@@ -54,12 +54,6 @@ abstract final class UpdateDownloader {
       if (!dir.existsSync()) {
         dir.createSync(recursive: true);
       }
-      // 清掉上一版留下的安装包，避免白占空间
-      try {
-        await for (final entity in dir.list()) {
-          if (entity is File) await entity.delete();
-        }
-      } catch (_) {}
       final targetPath = path.join(dir.path, name);
 
       SmartDialog.show(
@@ -91,6 +85,8 @@ abstract final class UpdateDownloader {
         return;
       }
       final size = await file.length();
+      // 下载成功后再清掉上一版安装包：下载失败/取消时保留旧包，避免白下
+      await _cleanupOldFiles(dir, name);
       _showResult(filePath: targetPath, fileName: name, size: size);
     } catch (e) {
       await SmartDialog.dismiss(tag: _progressTag);
@@ -99,6 +95,18 @@ abstract final class UpdateDownloader {
     } finally {
       _downloading = false;
     }
+  }
+
+  static Future<void> _cleanupOldFiles(Directory dir, String keepName) async {
+    try {
+      await for (final entity in dir.list()) {
+        if (entity is File && path.basename(entity.path) != keepName) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
   }
 
   static void _cancel(_DownloadState state) {

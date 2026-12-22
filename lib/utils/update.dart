@@ -19,13 +19,17 @@ abstract final class Update {
   // 检查更新
   static Future<void> checkUpdate([bool isAuto = true]) async {
     if (kDebugMode) return;
-    SmartDialog.dismiss();
-    // 手动检查时网络慢、要等直连和镜像逐个超时，先给个转圈，别让按钮像没反应
-    if (!isAuto) SmartDialog.showLoading(msg: '检查更新中');
+    // 手动检查时网络慢、要等直连和镜像逐个超时，先给个转圈，别让按钮像没反应。
+    // 自动检查是延迟到启动后发起的，此时用户可能已经打开了别的弹窗，
+    // 不能无条件 dismiss，否则会把用户正在看的界面关掉。
+    if (!isAuto) {
+      SmartDialog.dismiss();
+      SmartDialog.showLoading(msg: '检查更新中');
+    }
     try {
       // 直连优先、镜像兜底，见 UpdateMirror
       final res = await UpdateMirror.getReleases();
-      await SmartDialog.dismiss();
+      if (!isAuto) await SmartDialog.dismiss();
       if (res.data is Map || res.data.isEmpty) {
         if (!isAuto) {
           SmartDialog.showToast('检查更新失败，GitHub接口未返回数据，请检查网络');
@@ -139,16 +143,18 @@ abstract final class Update {
         );
       }
     } catch (e) {
-      await SmartDialog.dismiss();
-      if (kDebugMode) debugPrint('failed to check update: $e');
-      // getReleases 全部线路失败会抛异常；以前这里静默吞掉，手动点检查更新
-      // 遇到断网/镜像全挂时界面毫无反应，用户只会以为按钮坏了
       if (!isAuto) {
+        await SmartDialog.dismiss();
+        if (kDebugMode) debugPrint('failed to check update: $e');
+        // getReleases 全部线路失败会抛异常；以前这里静默吞掉，手动点检查更新
+        // 遇到断网/镜像全挂时界面毫无反应，用户只会以为按钮坏了
         SmartDialog.showToast(
           Request.proxyConfig == null
               ? '检查更新失败，请检查网络，或到「设置 → 更多设置 → 设置代理」配置代理后重试'
               : '检查更新失败，请检查网络或代理后重试',
         );
+      } else if (kDebugMode) {
+        debugPrint('failed to check update: $e');
       }
     }
   }
@@ -203,12 +209,14 @@ abstract final class Update {
     }
     try {
       Future<void> download(String plat) async {
-        if (data['assets'].isNotEmpty) {
-          for (Map<String, dynamic> i in data['assets']) {
-            final String assetName = i['name'];
+        final assets = data['assets'];
+        if (assets is List && assets.isNotEmpty) {
+          for (final i in assets) {
+            if (i is! Map) continue;
+            final String assetName = '${i['name'] ?? ''}';
             if (assetName.contains(plat) &&
                 (ext == null || ext.isEmpty ? true : assetName.endsWith(ext))) {
-              await _handleAsset(i['browser_download_url'], assetName);
+              await _handleAsset('${i['browser_download_url']}', assetName);
               return;
             }
           }
@@ -235,9 +243,14 @@ abstract final class Update {
   /// 所以 iOS 改走应用内下载 + 保存位置提示 + 分享面板安装。
   static Future<void> _handleAsset(String url, String? name) async {
     if (Platform.isIOS) {
+      String fallbackName = 'PiliNara_update.ipa';
+      try {
+        final last = Uri.parse(url).pathSegments.last;
+        if (last.isNotEmpty) fallbackName = last;
+      } catch (_) {}
       await UpdateDownloader.start(
         url: url,
-        fileName: name ?? Uri.parse(url).pathSegments.last,
+        fileName: name ?? fallbackName,
       );
       return;
     }
@@ -254,13 +267,13 @@ abstract final class Update {
   }
 
   static Future<Map<String, dynamic>?> _findBestAsset(Map data) async {
-    final List assets = data['assets'] ?? [];
-    if (assets.isEmpty) return null;
+    final assets = data['assets'];
+    if (assets is! List || assets.isEmpty) return null;
 
     if (Platform.isIOS) {
       // iOS 侧载包由 CI 以 .ipa 附件发布
       return assets.firstWhereOrNull(
-        (e) => e['name'].toString().toLowerCase().endsWith('.ipa'),
+        (e) => e is Map && e['name'].toString().toLowerCase().endsWith('.ipa'),
       );
     }
 
@@ -270,13 +283,17 @@ abstract final class Update {
       final List<String> abis = androidInfo.supportedAbis;
       for (final String abi in abis) {
         final asset = assets.firstWhereOrNull(
-          (e) => e['name'].toString().toLowerCase().contains(abi.toLowerCase()),
+          (e) =>
+              e is Map &&
+              e['name'].toString().toLowerCase().contains(abi.toLowerCase()),
         );
         if (asset != null) return asset;
       }
       // fallback to universal if available
       return assets.firstWhereOrNull(
-        (e) => e['name'].toString().toLowerCase().contains('universal'),
+        (e) =>
+            e is Map &&
+            e['name'].toString().toLowerCase().contains('universal'),
       );
     }
     return null;

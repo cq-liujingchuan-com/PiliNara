@@ -82,6 +82,10 @@ class VerticalFeedController extends GetxController {
   /// 切页会打断上一次的取流，用令牌丢弃过期结果
   int _playToken = 0;
 
+  /// 推荐列表刷新令牌：换一批后，在途的 loadMore / 预取结果一律作废，
+  /// 避免旧分页把内容追加进新列表，或旧的 loading 状态卡住刷新
+  int _listToken = 0;
+
   /// 下一条视频的取流结果缓存：滑过去就不用再等「详情 + 取流」两次往返
   final Map<String, ({int cid, PlayUrlModel data, DateTime at})> _urlCache = {};
   final Set<String> _prefetchingUrl = <String>{};
@@ -223,6 +227,12 @@ class VerticalFeedController extends GetxController {
   Future<void> _onPlayerNeedsInit() async {
     final index = currentIndex.value;
     if (_closed || index >= videos.length) return;
+    if (_fromPlayer && !_switchedAway && index == 0) {
+      // 首条仍是常规视频页自己的视频：播放器要重初始化时得交还给视频页，
+      // 竖屏流直接 play(0) 会命中「不重新取流」的提前返回，导致恢复流程卡住
+      await _prevOnNeedsPlayerInit?.call();
+      return;
+    }
     await play(index);
   }
 
@@ -230,16 +240,21 @@ class VerticalFeedController extends GetxController {
     if (_closed) return;
     if (loading.value) return;
     if (end.value) return;
+    final token = _listToken;
     loading.value = true;
     var attempts = 0;
     String? lastError;
     try {
       // 竖屏要「一直往下都能滑」：只要当前页之后不足 [prefetchAhead] 条就继续翻，
       // 一次最多连翻 5 页；番剧/直播/拉黑/重复都会被过滤掉，所以不能只请求一页。
-      while (!_closed && !end.value && attempts < 5 && aheadCount < prefetchAhead) {
+      while (!_closed &&
+          token == _listToken &&
+          !end.value &&
+          attempts < 5 &&
+          aheadCount < prefetchAhead) {
         attempts++;
         final res = await VideoHttp.rcmdVideoList(ps: 10, freshIdx: _page);
-        if (_closed) return;
+        if (_closed || token != _listToken) return;
         _page++;
         switch (res) {
           case Success(:final response):
@@ -275,9 +290,11 @@ class VerticalFeedController extends GetxController {
         if (lastError != null) break;
       }
     } finally {
-      loading.value = false;
+      // 只有最后一次加载负责清 loading：换一批后旧请求的 finally 不能把
+      // 新请求的 loading 状态提前清掉
+      if (token == _listToken) loading.value = false;
     }
-    if (_closed) return;
+    if (_closed || token != _listToken) return;
     if (lastError != null) {
       if (videos.isEmpty) {
         listError.value = lastError;
@@ -297,17 +314,20 @@ class VerticalFeedController extends GetxController {
     unawaited(loadMore());
   }
 
-  /// 播放指定页：补齐 cid -> 取播放地址 -> 交给播放器单例
-  Future<void> play(int index) async {
+  /// 播放指定页：补齐 cid -> 取播放地址 -> 交给播放器单例。
+  /// [force] 为 true 时即使当前是「从视频页带进来的首条」也重新取流，
+  /// 用于换画质、卡顿重试等需要真正重拉源的场景。
+  Future<void> play(int index, {bool force = false}) async {
     if (_closed || index < 0 || index >= videos.length) return;
     final video = videos[index];
     // 互动状态跟着当前这条走：投币/收藏面板弹的就是这一条
     engage.bind(video);
-    if (_fromPlayer && !_switchedAway && index == 0) {
+    final keepFromPlayer = _fromPlayer && !_switchedAway && index == 0;
+    if (keepFromPlayer && !force) {
       // 首条就是常规视频页正在播的那条，播放器不用重新初始化
       return;
     }
-    if (_fromPlayer) _switchedAway = true;
+    if (_fromPlayer && !keepFromPlayer) _switchedAway = true;
     final bvid = video.bvid;
     if (bvid == null) return;
     // cid 未知时下面本来就要拉详情补头像/评论数，别再多打一次重复的详情请求
@@ -473,6 +493,9 @@ class VerticalFeedController extends GetxController {
       width: target.width,
       height: target.height,
     );
+    // setDataSource 是异步的：等它期间用户可能已经滑走/换源，
+    // 这里再核对一次，避免旧视频的弹幕趋势覆盖新视频
+    if (token != _playToken || _closed) return;
     _installAutoNextHook();
     unawaited(_loadDmTrend(video, data.timeLength ?? 0));
     _armStallWatchdog(token);
@@ -594,7 +617,7 @@ class VerticalFeedController extends GetxController {
   /// 当前页取流失败时手动重试
   void retry() {
     itemError.value = null;
-    unawaited(play(currentIndex.value));
+    unawaited(play(currentIndex.value, force: true));
   }
 
   /// 取走预取的播放地址（一次性：用过就丢，换过画质也不会吃旧地址）
@@ -614,9 +637,10 @@ class VerticalFeedController extends GetxController {
     final bvid = video.bvid;
     if (bvid == null || bvid.isEmpty) return;
     if (_urlCache.containsKey(bvid) || !_prefetchingUrl.add(bvid)) return;
-    // 记下发起预取时的画质：请求期间用户切了画质的话，这份地址已经过期，
-    // 不能再塞进缓存（play() 清过缓存也挡不住在途的这次写入）
+    // 记下发起预取时的画质与列表代次：请求期间用户切了画质或换了一批，
+    // 这份地址已经过期，不能再塞进缓存
     final qa = manualQa;
+    final listToken = _listToken;
     try {
       var cid = video.cid;
       if (cid == null || cid <= 0) {
@@ -647,7 +671,12 @@ class VerticalFeedController extends GetxController {
         tryLook: !Accounts.main.isLogin,
         videoType: VideoType.ugc,
       );
-      if (_closed || qa != manualQa || _urlCache.length > 8) return;
+      if (_closed ||
+          qa != manualQa ||
+          listToken != _listToken ||
+          _urlCache.length > 8) {
+        return;
+      }
       if (res case Success(:final response)) {
         _urlCache[bvid] = (cid: cid, data: response, at: DateTime.now());
       }
@@ -672,7 +701,8 @@ class VerticalFeedController extends GetxController {
       if (_stallRetries >= 2) return;
       _stallRetries++;
       SmartDialog.showToast('加载超时，正在重新拉流');
-      unawaited(play(currentIndex.value));
+      // 首条是从视频页带进来的情况也要能重拉，否则看门狗只会空转
+      unawaited(play(currentIndex.value, force: true));
     });
   }
 
@@ -685,11 +715,18 @@ class VerticalFeedController extends GetxController {
   /// 别让上一条的画面留在新的一页上冒充
   bool isPlayerOnVideo(int index) {
     if (index < 0 || index >= videos.length) return false;
-    if (_fromPlayer && !_switchedAway && index == 0) return true;
     final video = videos[index];
     final bvid = video.bvid;
     final cid = video.cid;
-    if (bvid == null || cid == null || cid <= 0) return false;
+    if (bvid == null || cid == null || cid <= 0) {
+      // 首条来自视频页且还没拿到 cid：默认播放器里就是它
+      return _fromPlayer && !_switchedAway && index == 0;
+    }
+    if (_fromPlayer && !_switchedAway && index == 0) {
+      // 不能无条件返回 true：从详情页里又跳去别的视频再返回时，
+      // 播放器可能已经停在别的源上，要按真实源判断
+      return plPlayerController.isCurrentVideoSource(bvid: bvid, cid: cid);
+    }
     return plPlayerController.isCurrentVideoSource(bvid: bvid, cid: cid);
   }
 
@@ -727,8 +764,11 @@ class VerticalFeedController extends GetxController {
   }
 
   void onRefresh() {
-    // 作废在途的取流/自动翻页：换一批之后旧请求回来不能再把旧视频起播
+    // 作废在途的取流/列表加载/自动翻页：换一批之后旧请求回来不能再把旧视频
+    // 起播，也不能把旧分页追加进新列表
     _playToken++;
+    _listToken++;
+    loading.value = false;
     _cancelStallWatchdog();
     _stallRetries = 0;
     _autoNextDebounce?.cancel();
@@ -750,9 +790,10 @@ class VerticalFeedController extends GetxController {
         pageController.jumpToPage(0);
       }
       if (_switchedAway) {
-        // 播放器现在是别的视频，换回视频页自己这条
-        unawaited(play(0));
+        // 播放器现在是别的视频，换回视频页自己这条；强制重取源，
+        // 并把「已滑走」复位，退出时仍按视频页首条处理
         _switchedAway = false;
+        unawaited(play(0, force: true));
       }
       unawaited(loadMore());
       return;
@@ -867,7 +908,8 @@ class VerticalFeedController extends GetxController {
     final index = currentIndex.value;
     // position 是秒，seekTo 收毫秒
     final position = plPlayerController.position.value * 1000;
-    await play(index);
+    // 强制重取：从视频页带进来的首条也要能换画质
+    await play(index, force: true);
     if (_closed || index != currentIndex.value) return;
     if (itemError.value != null) return;
     if (position > 500) unawaited(seekTo(position));
@@ -963,7 +1005,7 @@ class VerticalFeedController extends GetxController {
     // 详情页用的是同一个播放器单例，退出时会把画面留在它那条视频上，
     // 回来后要重新把当前这条拉起来，否则竖屏流只剩封面、声音还是详情页那条的
     if (!isPlayerOnVideo(currentIndex.value)) {
-      unawaited(play(currentIndex.value));
+      unawaited(play(currentIndex.value, force: true));
     }
   }
 }

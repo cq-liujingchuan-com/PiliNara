@@ -271,15 +271,21 @@ class _FeedItemPage extends StatelessWidget {
       final active = controller.currentIndex.value == index;
       final isEnd = controller.end.value;
       // 互动状态以 engage 的 Rx 为准（投币/收藏完右侧栏文字跟着变），但 Rx
-      // 只代表台前这一条；相邻页还没 bind，用模型里自己存的状态，
-      // 否则滑动过程中下一页的按钮会显示成上一条的点赞/投币/收藏状态
-      final engage = controller.engage;
-      final engagedLike = engage.hasLike.value;
-      final engagedCoin = engage.coinNum.value.toInt();
-      final engagedFav = engage.hasFav.value;
-      final liked = active ? engagedLike : video.liked;
-      final coinNum = active ? engagedCoin : video.coinNum;
-      final hasFav = active ? engagedFav : video.hasFav;
+      // 只代表台前这一条；非当前页不要订阅它，否则任何一页点赞都会带着
+      // 相邻页一起重建。非当前页直接用模型里自己存的状态。
+      final bool liked;
+      final int coinNum;
+      final bool hasFav;
+      if (active) {
+        final engage = controller.engage;
+        liked = engage.hasLike.value;
+        coinNum = engage.coinNum.value.toInt();
+        hasFav = engage.hasFav.value;
+      } else {
+        liked = video.liked;
+        coinNum = video.coinNum;
+        hasFav = video.hasFav;
+      }
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
         // 单击只切界面显隐：不打断播放，画面立刻干净

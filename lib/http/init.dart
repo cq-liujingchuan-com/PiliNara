@@ -30,8 +30,11 @@ class Request {
   static final _enableHttp2 = Pref.enableHttp2;
   static late final Dio dio;
   static Dio? _http11Dio;
-  static Dio get http11Dio =>
-      _http11Dio ??= _enableHttp2 ? _cloneHttp11Dio() : dio;
+  static Dio get http11Dio {
+    // 允许在单例构造前被直接访问：先确保 dio / 适配器已经初始化
+    Request();
+    return _http11Dio ??= _enableHttp2 ? _cloneHttp11Dio() : dio;
+  }
 
   static Http2Adapter? _http2Adapter;
 

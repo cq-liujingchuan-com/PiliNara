@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:PiliPlus/build_config.dart';
 import 'package:PiliPlus/common/constants.dart';
+import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/sponsor_block_api.dart';
@@ -24,6 +25,10 @@ abstract final class SponsorBlock {
     }
     while (server.endsWith('/')) {
       server = server.substring(0, server.length - 1);
+    }
+    // 只剩协议（例如用户清空地址后误保存）时回退默认节点，别拼出无效 URL
+    if (server == 'http:' || server == 'https:') {
+      return HttpString.sponsorBlockBaseUrl;
     }
     return server;
   }

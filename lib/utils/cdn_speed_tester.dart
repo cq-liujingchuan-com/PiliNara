@@ -75,7 +75,7 @@ class CdnSpeedTester {
     _tokens.add(token);
     int received = 0;
     int? dataStart;
-    late CdnSpeedResult result;
+    var result = CdnSpeedResult.fail;
     final requestStart = DateTime.now().microsecondsSinceEpoch;
     String format(int bytes, int duration) =>
         '${(bytes / duration).toStringAsPrecision(3)}MB/s';
@@ -97,6 +97,8 @@ class CdnSpeedTester {
       return null;
     }
 
+    StreamSubscription<Uint8List>? sub;
+    Timer? timer;
     try {
       final response = await dio.get<ResponseBody>(
         url,
@@ -119,13 +121,13 @@ class CdnSpeedTester {
         return CdnSpeedResult.fail;
       }
       final completer = Completer<CdnSpeedResult>();
-      // ignore: cancel_subscriptions
-      StreamSubscription<Uint8List>? sub;
-      Timer? timer;
+      var headChecked = false;
       void finish(CdnSpeedResult? value) {
         if (completer.isCompleted) return;
         timer?.cancel();
+        timer = null;
         final current = sub;
+        sub = null;
         if (current != null) unawaited(current.cancel());
         completer.complete(value ?? CdnSpeedResult.fail);
       }
@@ -135,6 +137,19 @@ class CdnSpeedTester {
       });
       sub = body.stream.listen(
         (chunk) {
+          if (!headChecked) {
+            headChecked = true;
+            // 服务端没带 content-type 时兜底：首个非空白字节是 '<' 说明是
+            // HTML/错误页，不能按二进制视频流计入速度
+            for (final c in chunk) {
+              if (c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D) continue;
+              if (c == 0x3C) {
+                finish(CdnSpeedResult.fail);
+                return;
+              }
+              break;
+            }
+          }
           final now = DateTime.now().microsecondsSinceEpoch;
           dataStart ??= now;
           received += chunk.length;
@@ -167,6 +182,9 @@ class CdnSpeedTester {
     } catch (e) {
       result = CdnSpeedResult(null, e.toString());
     } finally {
+      timer?.cancel();
+      timer = null;
+      await sub?.cancel();
       if (!token.isCancelled) token.cancel();
       _tokens.remove(token);
     }

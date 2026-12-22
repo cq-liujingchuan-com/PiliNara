@@ -154,6 +154,7 @@ test.dart
 docs/*
 !docs/danmaku_font_scaling.md
 !docs/inapp_pip_implementation.md
+!docs/release-v2.3.9-freeze.md
 test*.dart
 
 AGENTS.md
