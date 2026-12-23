@@ -8,6 +8,7 @@ import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 /// 单次测速结果。
 ///
@@ -266,6 +267,45 @@ class CdnSpeedTester {
 
   /// 完整测速结果：自动选路按 [CdnSpeedResult.score] 排序。
   Future<CdnSpeedResult> measureResult(String url) => _run(url);
+
+  /// 同时实测当前视频和音频的真实地址：视频决定排名，音频作为准入门槛。
+  /// 只测固定样本视频会被「样本能下、实际音频 403」的节点骗过，切过去后
+  /// 播放器只能一直缓冲。音频任一地址不可用则整条候选淘汰。
+  Future<CdnSpeedResult> measurePair({
+    required String videoUrl,
+    String? audioUrl,
+  }) async {
+    if (audioUrl == null || audioUrl.isEmpty) {
+      return _run(videoUrl);
+    }
+    // 串行测视频和音频：并发两条只会互相抢带宽，把两者的速度都测低。
+    final video = await _run(videoUrl);
+    final videoScore = video.score;
+    if (videoScore == null || !videoScore.isFinite || videoScore <= 0) {
+      return CdnSpeedResult.fail;
+    }
+    final audio = await _run(audioUrl);
+    return mergePairForTesting(video, audio);
+  }
+
+  /// 视频有效才保留；有音频时音频也必须完整测完且为正分。
+  @visibleForTesting
+  static CdnSpeedResult mergePairForTesting(
+    CdnSpeedResult video,
+    CdnSpeedResult? audio,
+  ) {
+    final videoScore = video.score;
+    if (videoScore == null || !videoScore.isFinite || videoScore <= 0) {
+      return CdnSpeedResult.fail;
+    }
+    if (audio != null) {
+      final audioScore = audio.score;
+      if (audioScore == null || !audioScore.isFinite || audioScore <= 0) {
+        return CdnSpeedResult.fail;
+      }
+    }
+    return video;
+  }
 
   String _describeError(DioException error) {
     final statusCode = error.response?.statusCode;

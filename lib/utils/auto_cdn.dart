@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
-import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/utils/cdn_node_store.dart';
 import 'package:PiliPlus/utils/cdn_speed_tester.dart';
 import 'package:PiliPlus/utils/directed_cdn.dart';
@@ -84,11 +83,25 @@ abstract final class AutoCdn {
   static DateTime? _lastAttempt;
   static DateTime? _lastOpenFailedAttempt;
   static bool _running = false;
-  static _Trigger? _runningTrigger;
   static bool _pendingOpenFailed = false;
   static Object? _owner;
-  static void Function(String host, bool force)? _reload;
+  static Future<void> Function(String host, bool force)? _reload;
+  static List<String>? Function()? _probeVideoUrls;
+  static List<String>? Function()? _probeAudioUrls;
   static String? _activeHost;
+
+  /// 播放器明确报过打不开的 host：一段时间内不再作为候选，避免测速能通
+  /// 但真实播放失败的节点被下一轮重新选中，来回 ping-pong。
+  static final Map<String, DateTime> _unhealthyHosts = {};
+  static const Duration unhealthyTtl = Duration(minutes: 5);
+
+  /// 测试注入：音频是否跟随自动节点；null 时按用户设置判断。
+  @visibleForTesting
+  static bool? debugAudioFollowsHost;
+
+  /// 测试注入：是否处于定向流量生效状态；null 时读取 VideoUtils。
+  @visibleForTesting
+  static bool? debugDirectedActive;
   // 应用级常驻监听，随进程存活，不随播放器释放。
   // ignore: cancel_subscriptions
   static StreamSubscription<List<ConnectivityResult>>? _networkSub;
@@ -168,14 +181,22 @@ abstract final class AutoCdn {
   static void onBufferingChanged(
     bool buffering, {
     Object? owner,
-    void Function(String host, bool force)? reload,
+    Future<void> Function(String host, bool force)? reload,
     String? currentHost,
+    List<String>? Function()? videoUrls,
+    List<String>? Function()? audioUrls,
   }) {
     if (owner != null) {
       _owner = owner;
     }
     if (reload != null) {
       _reload = reload;
+    }
+    if (videoUrls != null) {
+      _probeVideoUrls = videoUrls;
+    }
+    if (audioUrls != null) {
+      _probeAudioUrls = audioUrls;
     }
     if (currentHost != null && currentHost.isNotEmpty) {
       _activeHost = currentHost;
@@ -208,6 +229,12 @@ abstract final class AutoCdn {
     _stallTimer = Timer(stallThreshold, () {
       _stallTimer = null;
       _stallStart = null;
+      // 连续转圈本身就是真实播放失败：哪怕测速样本还能下载，也不能再
+      // 选回这个节点，否则每轮都会「测速第一但播不出来」。
+      final stalled = _activeHost;
+      if (stalled != null && stalled.isNotEmpty) {
+        _unhealthyHosts[stalled] = DateTime.now();
+      }
       unawaited(
         _runTest(
           trigger: _Trigger.stall,
@@ -223,7 +250,9 @@ abstract final class AutoCdn {
   static void onOpenFailed({
     Object? owner,
     String? currentHost,
-    void Function(String host, bool force)? reload,
+    Future<void> Function(String host, bool force)? reload,
+    List<String>? Function()? videoUrls,
+    List<String>? Function()? audioUrls,
   }) {
     if (owner != null) {
       _owner = owner;
@@ -231,15 +260,20 @@ abstract final class AutoCdn {
     if (reload != null) {
       _reload = reload;
     }
+    if (videoUrls != null) {
+      _probeVideoUrls = videoUrls;
+    }
+    if (audioUrls != null) {
+      _probeAudioUrls = audioUrls;
+    }
     if (currentHost != null && currentHost.isNotEmpty) {
       _activeHost = currentHost;
+      _unhealthyHosts[currentHost] = DateTime.now();
     }
     if (_running) {
-      // 启动/换网/卡顿测速进行中又报打不开：等当前轮结束立刻补一轮
-      // 故障测速，不能被「正在测速」直接吞掉。
-      if (_runningTrigger != _Trigger.openFailed) {
-        _pendingOpenFailed = true;
-      }
+      // 测速或「切换后重开」期间又报打不开：等本轮结束立刻补测，不能被
+      // 「正在测速」吞掉，否则切到坏节点后要等满冷却期才有下一次机会。
+      _pendingOpenFailed = true;
       return;
     }
     unawaited(
@@ -259,6 +293,8 @@ abstract final class AutoCdn {
     }
     _owner = null;
     _reload = null;
+    _probeVideoUrls = null;
+    _probeAudioUrls = null;
     _activeHost = null;
     _pendingOpenFailed = false;
     _resetStallState();
@@ -277,6 +313,10 @@ abstract final class AutoCdn {
     _stallEnds.add(now);
     if (_stallEnds.length >= stallCountThreshold) {
       _stallEnds.clear();
+      final stalled = _activeHost;
+      if (stalled != null && stalled.isNotEmpty) {
+        _unhealthyHosts[stalled] = DateTime.now();
+      }
       unawaited(
         _runTest(
           trigger: _Trigger.stall,
@@ -325,7 +365,6 @@ abstract final class AutoCdn {
       return;
     }
     _running = true;
-    _runningTrigger = trigger;
     // 启动测速只是预热选节点，不能占用卡顿/打开失败场景的冷却时间：
     // 否则刚启动测过一次，几秒后播放卡顿会被 5 分钟冷却挡住
     if (trigger != _Trigger.startup) {
@@ -340,17 +379,32 @@ abstract final class AutoCdn {
       if (trigger == _Trigger.network) {
         await VideoUtils.refreshNetworkType();
       }
+      // 新网络、用户手动重测、应用刚启动时重新给所有节点机会；只有真实
+      // 播放失败留下的记录才在冷却期内生效。
+      if (trigger == _Trigger.network ||
+          trigger == _Trigger.manual ||
+          trigger == _Trigger.startup) {
+        _unhealthyHosts.clear();
+      }
       screener = CdnSpeedTester(
         maxBytes: screenSampleBytes,
         maxDuration: screenSampleDuration,
         timeout: screenTimeout,
       );
-      final sample = await screener.getSample();
+      final host = currentHost ?? VideoUtils.autoCdnHost;
+      // 优先实测当前视频/音频的真实签名地址；只有拿不到播放器当前源时
+      // 才退回固定样本（此时只能校验视频，无法校验音频）。
+      var videoUrls = _probeVideoUrls?.call();
+      var audioUrls = _probeAudioUrls?.call();
+      if (videoUrls == null || videoUrls.isEmpty) {
+        final sample = await screener.getSample();
+        videoUrls = sample.playUrls.toList(growable: false);
+        audioUrls = null;
+      }
       if (!enabled) {
         return;
       }
-      final host = currentHost ?? VideoUtils.autoCdnHost;
-      final candidates = _buildCandidates(sample, host);
+      final candidates = _buildCandidates(videoUrls, audioUrls, host);
       if (candidates.isEmpty) {
         return;
       }
@@ -375,11 +429,7 @@ abstract final class AutoCdn {
       if (finalists.isNotEmpty) {
         final finalTargets = [
           for (final result in finalists)
-            _Candidate(
-              result.host,
-              candidates.firstWhere((c) => c.host == result.host).url,
-              result.label,
-            ),
+            candidates.firstWhere((c) => c.host == result.host),
         ];
         finalTester = CdnSpeedTester(
           maxBytes: finalSampleBytes,
@@ -430,7 +480,6 @@ abstract final class AutoCdn {
       finalTester?.dispose();
       screener?.dispose();
       _running = false;
-      _runningTrigger = null;
       if (_pendingOpenFailed) {
         _pendingOpenFailed = false;
         // 真实播放失败优先于冷却时间：当前轮一结束立刻补测。
@@ -448,38 +497,68 @@ abstract final class AutoCdn {
   }
 
   static List<_Candidate> _buildCandidates(
-    BaseItem sample,
+    List<String> videoUrls,
+    List<String>? audioUrls,
     String? currentHost,
   ) {
+    final now = DateTime.now();
+    _unhealthyHosts.removeWhere(
+      (_, failedAt) => now.difference(failedAt) >= unhealthyTtl,
+    );
     final seen = <String>{};
     final candidates = <_Candidate>[];
+    final directedActive = debugDirectedActive ?? VideoUtils.directedActive;
+    final audioFollowsHost =
+        debugAudioFollowsHost ??
+        (audioUrls != null &&
+            audioUrls.isNotEmpty &&
+            (!VideoUtils.disableAudioCDN || directedActive));
+    String? audioUrlFor(String host) {
+      final urls = audioUrls;
+      if (!audioFollowsHost || urls == null) {
+        return null;
+      }
+      return VideoUtils.urlForHost(urls, host);
+    }
+
     // 只用境内节点：海外/香港节点在境内网络下延迟高、抖动大，已从枚举标记。
     for (final service in CDNService.domestic) {
       final host = service.host;
       if (host == null || host.isEmpty || !seen.add(host)) {
         continue;
       }
+      if (_unhealthyHosts.containsKey(host)) {
+        continue;
+      }
       // 定向流量下只在官方国内云镜像里择优，避免把免流流量切到非白名单节点。
-      if (VideoUtils.directedActive && !DirectedCdn.isOfficialMirror(host)) {
+      if (directedActive && !DirectedCdn.isOfficialMirror(host)) {
         continue;
       }
       // 每个候选都必须有一条真实可下载的地址：用样本的 /upgcxcode/ 路径
       // 改写生成；akamai 需要自己的签名地址，样本里没有就跳过。
-      final url = VideoUtils.urlForHost(sample.playUrls, host);
+      final url = VideoUtils.urlForHost(videoUrls, host);
       if (url == null) {
         continue;
       }
-      candidates.add(_Candidate(host, url, service.desc));
+      final audioUrl = audioUrlFor(host);
+      if (audioFollowsHost && audioUrl == null) {
+        // 当前音频地址无法迁移到这个节点，切过去只会让音频 403/卡住。
+        continue;
+      }
+      candidates.add(_Candidate(host, url, audioUrl, service.desc));
     }
     if (currentHost != null &&
         currentHost.isNotEmpty &&
         seen.add(currentHost) &&
         !CdnNodeStore.isOverseasHost(currentHost) &&
-        (!VideoUtils.directedActive ||
-            DirectedCdn.isOfficialMirror(currentHost))) {
-      final url = VideoUtils.urlForHost(sample.playUrls, currentHost);
+        !_unhealthyHosts.containsKey(currentHost) &&
+        (!directedActive || DirectedCdn.isOfficialMirror(currentHost))) {
+      final url = VideoUtils.urlForHost(videoUrls, currentHost);
       if (url != null) {
-        candidates.add(_Candidate(currentHost, url, currentHost));
+        final audioUrl = audioUrlFor(currentHost);
+        if (!(audioFollowsHost && audioUrl == null)) {
+          candidates.add(_Candidate(currentHost, url, audioUrl, currentHost));
+        }
       }
     }
     return candidates;
@@ -499,7 +578,11 @@ abstract final class AutoCdn {
           return;
         }
         final candidate = candidates[index];
-        final result = await tester.measureResult(candidate.url);
+        // 视频和音频都测：只有其中一个能下载的节点，切过去照样播不出来。
+        final result = await tester.measurePair(
+          videoUrl: candidate.url,
+          audioUrl: candidate.audioUrl,
+        );
         results.add(
           _NodeResult(
             candidate.host,
@@ -518,6 +601,44 @@ abstract final class AutoCdn {
       for (var i = 0; i < concurrency && i < candidates.length; i++) worker(),
     ]);
     return results;
+  }
+
+  /// 测试注入：把测速结果交给真实选路逻辑，返回选中节点与速度。
+  @visibleForTesting
+  static List<String> candidateHostsForTesting({
+    required List<String> videoUrls,
+    List<String>? audioUrls,
+    String? currentHost,
+    bool clearFailures = true,
+  }) {
+    if (clearFailures) {
+      _unhealthyHosts.clear();
+    }
+    final previousAudioFollows = debugAudioFollowsHost;
+    final previousDirected = debugDirectedActive;
+    debugDirectedActive = false;
+    if (audioUrls != null) {
+      debugAudioFollowsHost = true;
+    }
+    try {
+      return [
+        for (final candidate in _buildCandidates(
+          videoUrls,
+          audioUrls,
+          currentHost,
+        ))
+          candidate.host,
+      ];
+    } finally {
+      debugAudioFollowsHost = previousAudioFollows;
+      debugDirectedActive = previousDirected;
+    }
+  }
+
+  /// 测试注入：模拟播放器对某个节点报打不开/持续转圈。
+  @visibleForTesting
+  static void markUnhealthyForTesting(String host) {
+    _unhealthyHosts[host] = DateTime.now();
   }
 
   /// 测试注入：把测速结果交给真实选路逻辑，返回选中节点与速度。
@@ -703,7 +824,7 @@ abstract final class AutoCdn {
     if (reload) {
       // 选中即生效：启动、换网、卡顿恢复后或用户手动重测，只要结果变了
       // 都让播放器按新节点重新取址续播，不等下一次卡顿。
-      _reload?.call(host, forceReload);
+      await _reload?.call(host, forceReload);
     }
   }
 }
@@ -711,10 +832,11 @@ abstract final class AutoCdn {
 enum _Trigger { startup, network, stall, openFailed, manual }
 
 final class _Candidate {
-  const _Candidate(this.host, this.url, this.label);
+  const _Candidate(this.host, this.url, this.audioUrl, this.label);
 
   final String host;
   final String url;
+  final String? audioUrl;
   final String label;
 }
 

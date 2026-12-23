@@ -1351,6 +1351,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     return Uri.tryParse(source.videoSource)?.host;
   }
 
+  /// 当前播放源的原始候选（未改写），自动测速必须测这份真实地址。
+  List<String>? _sourceVideoUrls() {
+    final source = dataSource;
+    return source is NetworkSource ? source.videoUrls : null;
+  }
+
+  List<String>? _sourceAudioUrls() {
+    final source = dataSource;
+    return source is NetworkSource ? source.audioUrls : null;
+  }
+
   /// 用当前 [dataSource]、播放状态与临时配置拼出要交给 mpv 的媒体。
   Media _buildMedia(DataSource dataSource, {Duration? start}) {
     final Map<String, String> extras = {
@@ -1422,9 +1433,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// [host] 非空（自动 CDN 选中了新节点）或 [reapplyCdn] 为 true（用户刚改
   /// CDN 设置）时，按服务端原始候选地址和当前生效设置重新取视频/音频地址，
   /// 从当前进度立即续播；只有拿不到原始候选地址时才退化为替换 host。
-  Future<void>? refreshPlayer({String? host, bool reapplyCdn = false}) {
+  Future<void> refreshPlayer({
+    String? host,
+    bool reapplyCdn = false,
+    bool forceReload = false,
+  }) async {
     if (dataSource is FileSource || isLive) {
-      return null;
+      return;
     }
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
       if (dataSource is NetworkSource) {
@@ -1446,8 +1461,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             video = VideoUtils.switchCdnHost(source.videoSource, host);
             audio = VideoUtils.switchCdnHost(source.audioSource, host);
           }
-          if (video == source.videoSource && audio == source.audioSource) {
-            return null;
+          if (!forceReload &&
+              video == source.videoSource &&
+              audio == source.audioSource) {
+            return;
           }
           final next = NetworkSource(
             videoSource: video!,
@@ -1456,10 +1473,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             audioUrls: source.audioUrls,
           );
           dataSource = next;
-          return ctr.open(
+          await ctr.open(
             _buildMedia(next, start: ctr.state.position),
-            play: true,
+            play: false,
           );
+          // 与首次起播一致：open 只装载新媒体，显式申请音频会话并起播。
+          // 不能只依赖 open(play: true)，否则切源后可能停在缓冲态不出画面。
+          await _rawPlay();
+          return;
         }
       }
       var media = ctr.current.last;
@@ -1468,9 +1489,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           start: _playbackResume?.pendingTarget ?? ctr.state.position,
         );
       }
-      return ctr.open(media, play: true);
+      await ctr.open(media, play: false);
+      await _rawPlay();
+      return;
     }
-    return null;
+    return;
   }
 
   // 开始播放
@@ -1635,10 +1658,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             buffering,
             owner: this,
             currentHost: _sourceHost,
-            reload: (host, force) {
+            videoUrls: _sourceVideoUrls,
+            audioUrls: _sourceAudioUrls,
+            reload: (host, force) async {
               // 选中即生效：测速结束时即使已经恢复播放也按新节点重载，
               // 否则旧连接会继续跑，设置里的「当前节点」与真实流量不一致。
-              unawaited(refreshPlayer(host: host));
+              await refreshPlayer(host: host, forceReload: force);
             },
           );
         }
@@ -1659,6 +1684,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           }
         })),
       stream.error.listen((String event) {
+        // 错误事件发生时的真实节点：重试定时器要等 3 秒，期间可能已经切到
+        // 新节点，不能到那时才读 dataSource，否则会把健康的新节点记成失败。
+        final failedHost = _sourceHost;
         if (dataSource is FileSource &&
             event.startsWith("Failed to open file")) {
           return;
@@ -1708,9 +1736,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                   (isBuffering.value || buffered.value == 0)) {
                 AutoCdn.onOpenFailed(
                   owner: this,
-                  currentHost: _sourceHost,
-                  reload: (host, force) {
-                    unawaited(refreshPlayer(host: host));
+                  currentHost: failedHost,
+                  videoUrls: _sourceVideoUrls,
+                  audioUrls: _sourceAudioUrls,
+                  reload: (host, force) async {
+                    await refreshPlayer(host: host, forceReload: force);
                   },
                 );
               }

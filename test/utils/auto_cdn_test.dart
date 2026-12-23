@@ -37,6 +37,13 @@ void main() {
           'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/01/v.m4s';
       expect(VideoUtils.switchCdnHost(source, ''), source);
     });
+
+    test('mcdn 的 /v1/resource/upgcxcode/ 路径不能搬到官方镜像', () {
+      const mcdn =
+          'https://xy36x248x200x206xy.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/99/a.m4s?os=hwo1bv&upsig=abc';
+      expect(VideoUtils.switchCdnHost(mcdn, CDNService.cos.host!), mcdn);
+      expect(VideoUtils.urlForHost([mcdn], CDNService.cos.host!), isNull);
+    });
   });
 
   group('VideoUtils.urlForHost', () {
@@ -64,6 +71,14 @@ void main() {
           'https://upos-sz-mirrorali.bilivideo.com:8082/v1/resource/abc';
       expect(VideoUtils.urlForHost([pcdn], CDNService.cos.host!), isNull);
       expect(VideoUtils.urlForHost([clean], ''), isNull);
+    });
+
+    test('跳过 mcdn 的不可移植首址，改用后面的官方镜像样本', () {
+      const mcdn =
+          'https://xy36x248x200x206xy.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/99/a.m4s?os=hwo1bv';
+      final url = VideoUtils.urlForHost([mcdn, clean], CDNService.cos.host!);
+      expect(Uri.parse(url!).host, CDNService.cos.host);
+      expect(Uri.parse(url).path, '/upgcxcode/01/v.m4s');
     });
   });
 
@@ -266,6 +281,54 @@ void main() {
       expect(score(0), isNull);
       expect(score(-1), isNull);
       expect(score(double.infinity), isNull);
+    });
+  });
+
+  group('自动择优的真实播放校验', () {
+    const video =
+        'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/01/v.m4s?os=cosbv&upsig=v';
+    const audio =
+        'https://upos-sz-mirrorhwo1.bilivideo.com/upgcxcode/01/a.m4s?os=hwo1bv&upsig=a';
+    const mcdnAudio =
+        'https://xy36x248x200x206xy.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/01/a.m4s?os=hwo1bv';
+    const cos = 'upos-sz-mirrorcos.bilivideo.com';
+
+    test('视频能下但音频测不通的候选整条淘汰', () {
+      const ok = CdnSpeedResult(4.0, '4MB/s', score: 4.0, completed: true);
+      expect(
+        CdnSpeedTester.mergePairForTesting(ok, CdnSpeedResult.fail),
+        same(CdnSpeedResult.fail),
+      );
+      expect(CdnSpeedTester.mergePairForTesting(ok, ok), same(ok));
+      expect(CdnSpeedTester.mergePairForTesting(ok, null), same(ok));
+    });
+
+    test('音频只有 mcdn 不可移植地址时没有可用候选', () {
+      expect(
+        AutoCdn.candidateHostsForTesting(
+          videoUrls: [video],
+          audioUrls: [mcdnAudio],
+        ),
+        isEmpty,
+      );
+    });
+
+    test('音频有官方可移植地址时生成候选，但不再选回真实播放失败的节点', () {
+      final all = AutoCdn.candidateHostsForTesting(
+        videoUrls: [video],
+        audioUrls: [mcdnAudio, audio],
+        currentHost: cos,
+      );
+      expect(all, contains(cos));
+      AutoCdn.markUnhealthyForTesting(cos);
+      final remaining = AutoCdn.candidateHostsForTesting(
+        videoUrls: [video],
+        audioUrls: [mcdnAudio, audio],
+        currentHost: cos,
+        clearFailures: false,
+      );
+      expect(remaining, isNotEmpty);
+      expect(remaining, isNot(contains(cos)));
     });
   });
 }

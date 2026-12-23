@@ -176,7 +176,9 @@ abstract final class VideoUtils {
         (!uri.hasPort || uri.port == 443)) {
       return url;
     }
-    if (!uri.path.contains('/upgcxcode/')) {
+    // PCDN 的 /v1/resource/upgcxcode/... 虽含同一段字样，但路径与端口
+    // 绑定边缘节点，不能搬到大盘镜像；只有以 /upgcxcode/ 开头的才可移植。
+    if (!uri.path.startsWith('/upgcxcode/')) {
       return url;
     }
     return uri.replace(scheme: 'https', host: host, port: 443).toString();
@@ -201,7 +203,7 @@ abstract final class VideoUtils {
       if (host == CDNService.akamai.host) {
         continue;
       }
-      if (!uri.path.contains('/upgcxcode/') ||
+      if (!uri.path.startsWith('/upgcxcode/') ||
           !_isReplaceableMediaHost(uri.host)) {
         continue;
       }
