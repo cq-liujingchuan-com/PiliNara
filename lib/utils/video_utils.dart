@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/common/video/video_decode_type.dart';
@@ -5,9 +7,11 @@ import 'package:PiliPlus/models/video/play/url.dart'
     show AudioItem, VideoItem, FormatItem;
 import 'package:PiliPlus/models_new/live/live_room_play_info/codec.dart';
 import 'package:PiliPlus/utils/cdn_node_store.dart';
+import 'package:PiliPlus/utils/directed_cdn.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
-import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
+import 'package:flutter/foundation.dart'
+    show kDebugMode, debugPrint, visibleForTesting;
 
 abstract final class VideoUtils {
   static CDNService cdnService = Pref.defaultCDNService;
@@ -18,6 +22,16 @@ abstract final class VideoUtils {
   static String? autoCdnHost = Pref.autoCdnHost;
   static String? liveCdnUrl = Pref.liveCdnUrl;
   static bool disableAudioCDN = Pref.disableAudioCDN;
+
+  /// 定向流量模式：开启后接管点播/音频/直播/下载的选路，优先联通线路。
+  static bool directedTraffic = Pref.directedTraffic;
+  /// 测试注入节点表，正式运行始终读取 [CdnNodeStore.nodesOrNull]。
+  @visibleForTesting
+  static Map<String, List<String>>? debugDirectedNodes;
+  static List<String>? _directedPlan;
+  static Map<String, List<String>>? _directedPlanNodes;
+  static int _directedIndex = 0;
+  static String? _directedCurrentHost;
 
   static const _proxyTf = 'proxy-tf-all-ws.bilivideo.com';
 
@@ -72,6 +86,12 @@ abstract final class VideoUtils {
 
   /// 当前生效 CDN 的展示文本：自定义节点优先反查节点表标注地区运营商
   static String effectiveCdnDesc() {
+    if (directedTraffic) {
+      final host = _directedCurrentHost;
+      return host == null
+          ? '定向流量（联通优先）'
+          : '定向流量：${CdnNodeStore.labelOf(host) ?? host}';
+    }
     if (autoCDN) {
       final autoHost = autoCdnHost;
       return autoHost == null
@@ -85,6 +105,64 @@ abstract final class VideoUtils {
     return CdnNodeStore.labelOf(host) ?? '自定义：$host';
   }
 
+  /// 切换定向流量模式；开启时立即预加载节点表，关闭后恢复原有 CDN 设置。
+  static void setDirectedTraffic(bool value) {
+    directedTraffic = value;
+    _directedPlan = null;
+    _directedPlanNodes = null;
+    _directedIndex = 0;
+    _directedCurrentHost = null;
+    if (value) {
+      CdnNodeStore.load();
+    }
+  }
+
+  /// 生成/复用本次会话的候选表；节点表从异步加载变为可用时重建并重新挑选。
+  static List<String> _ensureDirectedPlan() {
+    final nodes = debugDirectedNodes ?? CdnNodeStore.nodesOrNull;
+    if (nodes == null && debugDirectedNodes == null) {
+      // 冷启动直接带着已保存的开关进入时不会经过 setDirectedTraffic，
+      // 这里补一次预加载；完成后 nodes 身份变化会自动重建候选表。
+      CdnNodeStore.load();
+    }
+    final cached = _directedPlan;
+    if (cached != null && identical(nodes, _directedPlanNodes)) {
+      return cached;
+    }
+    final plan = DirectedCdn.planHosts(
+      nodes: nodes,
+      extraHosts: [
+        for (final service in CDNService.values)
+          if (service.host != null) service.host!,
+      ],
+    );
+    _directedPlan = plan;
+    _directedPlanNodes = nodes;
+    if (plan.isEmpty) {
+      _directedIndex = 0;
+      _directedCurrentHost = null;
+      return plan;
+    }
+    // 节点表到位后，在联通档位内随机挑一个起点，避免所有用户都挤在同一个节点。
+    final unicomCount = DirectedCdn.countTier(
+      plan,
+      DirectedTier.unicom,
+      nodes: nodes,
+    );
+    _directedIndex = unicomCount > 1 ? Random().nextInt(unicomCount) : 0;
+    if (cached != null) {
+      _directedCurrentHost = null;
+    }
+    return plan;
+  }
+
+  static String _pickDirectedHost() {
+    final plan = _ensureDirectedPlan();
+    final host = plan[_directedIndex % plan.length];
+    _directedCurrentHost = host;
+    return host;
+  }
+
   /// [customHost] 显式指定自定义节点（节点测速用）；未传时按 [applyCustomCDN]
   /// 决定是否采用全局自定义节点。全局自定义生效时完全旁路枚举语义。
   static String getCdnUrl(
@@ -94,12 +172,24 @@ abstract final class VideoUtils {
     bool applyCustomCDN = true,
     bool isAudio = false,
   }) {
-    defaultCDNService ??= cdnService;
-    customHost ??= applyCustomCDN
-        ? (autoCDN ? autoCdnHost : customCDNUrl)
-        : null;
-    if (isAudio && disableAudioCDN) {
-      customHost = null;
+    final isDirectedCall =
+        directedTraffic &&
+        applyCustomCDN &&
+        customHost == null &&
+        defaultCDNService == null;
+    if (isDirectedCall) {
+      // 定向模式接管点播/音频/下载：忽略手动 CDN、自动 CDN 与音频例外。
+      // backupUrl 只用于旁路枚举分支，实际 host 由 customHost 决定。
+      customHost = _pickDirectedHost();
+      defaultCDNService = CDNService.backupUrl;
+    } else {
+      defaultCDNService ??= cdnService;
+      customHost ??= applyCustomCDN
+          ? (autoCDN ? autoCdnHost : customCDNUrl)
+          : null;
+      if (isAudio && disableAudioCDN) {
+        customHost = null;
+      }
     }
 
     if (customHost == null && defaultCDNService == CDNService.baseUrl) {
@@ -155,7 +245,7 @@ abstract final class VideoUtils {
       if (url.contains('szbdyd.com')) {
         final uri = Uri.parse(url);
         final hostname =
-            uri.queryParameters['xy_usource'] ??
+            (isDirectedCall ? customHost : uri.queryParameters['xy_usource']) ??
             customHost ??
             defaultCDNService.host;
         return uri
@@ -173,6 +263,10 @@ abstract final class VideoUtils {
       if (customHost != null && _isReplaceableMediaHost(uri.host)) {
         return uri.replace(host: customHost).toString();
       }
+      // 定向模式不能落回阿里云兜底；无法替换的原始地址原样保留。
+      if (isDirectedCall) {
+        return mcdnUpgcxcode;
+      }
       return uri
           .replace(host: defaultCDNService.host ?? CDNService.ali.host)
           .toString();
@@ -188,6 +282,17 @@ abstract final class VideoUtils {
 
   static String getLiveCdnUrl(CodecItem e, {int index = 0}) {
     final urlInfo = e.urlInfo.getOrFirst(index);
+    if (directedTraffic) {
+      // 直播沿用服务端返回的 host+extra 配对，只在原列表内按优先级挑选，
+      // 不套用点播节点，也不采用手填的直播 CDN。
+      final ranked = DirectedCdn.sortByTier(
+        e.urlInfo,
+        (item) => item.host,
+        nodes: CdnNodeStore.nodesOrNull,
+      );
+      final picked = ranked.isEmpty ? urlInfo : ranked.first;
+      return picked.host + e.baseUrl + picked.extra;
+    }
     return (liveCdnUrl ?? urlInfo.host) + e.baseUrl + urlInfo.extra;
   }
 

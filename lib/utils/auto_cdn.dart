@@ -74,7 +74,8 @@ abstract final class AutoCdn {
   static Object? _owner;
   static void Function()? _reload;
 
-  static bool get enabled => Pref.autoCDN;
+  /// 定向流量模式开启时停用自动测速与自动切节点，避免把流量切回普通 CDN。
+  static bool get enabled => Pref.autoCDN && !VideoUtils.directedTraffic;
 
   /// 应用启动时调用：开启自动 CDN 则延迟后台测速一次（静默、不打断播放）。
   static void onAppStart() {

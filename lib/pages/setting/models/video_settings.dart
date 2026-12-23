@@ -37,23 +37,17 @@ List<SettingsModel> get videoSettings => [
     setKey: SettingBoxKey.p1080,
     defaultVal: true,
   ),
-  NormalModel(
+  SwitchModel(
     title: 'B站定向流量支持',
-    subtitle: '若套餐含B站定向流量，则会自动使用。可查阅运营商的流量记录确认。',
+    subtitle: '开启后优先联通线路，其次阿里/华为/腾讯，最后海外/移动兜底；仅约束 B 站媒体取址，实际是否免流以运营商计费为准。',
     leading: const Icon(Icons.perm_data_setting_outlined),
-    getTrailing: (theme) => IgnorePointer(
-      child: Transform.scale(
-        scale: 0.8,
-        alignment: Alignment.centerRight,
-        child: Switch(
-          value: true,
-          onChanged: (_) {},
-          thumbIcon: WidgetStateProperty.all(
-            const Icon(Icons.lock_outline_rounded),
-          ),
-        ),
-      ),
-    ),
+    setKey: SettingBoxKey.directedTraffic,
+    onChanged: (value) {
+      VideoUtils.setDirectedTraffic(value);
+      SmartDialog.showToast(
+        value ? '已开启定向流量模式，重新加载视频后生效' : '已关闭定向流量模式，恢复原有 CDN 设置',
+      );
+    },
   ),
   NormalModel(
     title: 'CDN 设置',
@@ -65,7 +59,9 @@ List<SettingsModel> get videoSettings => [
   NormalModel(
     title: '直播 CDN 设置',
     leading: const Icon(MdiIcons.cloudPlusOutline),
-    getSubtitle: () => '当前使用：${Pref.liveCdnUrl ?? "默认"}',
+    getSubtitle: () => VideoUtils.directedTraffic
+        ? '当前使用：定向流量（按线路优先级选择）'
+        : '当前使用：${Pref.liveCdnUrl ?? "默认"}',
     onTap: _showLiveCDNDialog,
   ),
   const SwitchModel(
@@ -231,6 +227,10 @@ List<SettingsModel> get videoSettings => [
 ];
 
 Future<void> _showCDNDialog(BuildContext context, VoidCallback setState) async {
+  if (VideoUtils.directedTraffic) {
+    SmartDialog.showToast('定向流量模式已开启，关闭后才能修改 CDN 设置');
+    return;
+  }
   final res = await showDialog<CdnSelectResult>(
     context: context,
     builder: (context) => const CdnSelectDialog(),
@@ -245,6 +245,10 @@ Future<void> _showLiveCDNDialog(
   BuildContext context,
   VoidCallback setState,
 ) async {
+  if (VideoUtils.directedTraffic) {
+    SmartDialog.showToast('定向流量模式已开启，关闭后才能修改直播 CDN 设置');
+    return;
+  }
   String host = Pref.liveCdnUrl ?? '';
   String? res = await showDialog<String>(
     context: context,

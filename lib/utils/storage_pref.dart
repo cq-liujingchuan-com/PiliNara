@@ -787,6 +787,10 @@ abstract final class Pref {
     return value is String && value.isNotEmpty ? value : null;
   }
 
+  /// 定向流量模式：优先联通线路，其次主流云厂商，最后海外/移动兜底
+  static bool get directedTraffic =>
+      _setting.get(SettingBoxKey.directedTraffic, defaultValue: false);
+
   static bool get autoUpdate =>
       _setting.get(SettingBoxKey.autoUpdate, defaultValue: true);
 
