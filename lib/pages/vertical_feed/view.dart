@@ -327,24 +327,28 @@ class _FeedItemPage extends StatelessWidget {
           feedBack();
           controller.togglePlay();
         },
-       // 长按倍速：直接借用横屏播放器那套状态机，松手自己恢复
-       onLongPressStart: (_) {
-         if (!active) return;
-         feedBack();
-          controller.isLongPressSeeking = false;
-         controller.setLongPressSpeed(true);
-       },
+          // 长按倍速：直接借用横屏播放器那套状态机，松手自己恢复
+          onLongPressStart: (_) {
+            if (!active) return;
+            feedBack();
+            controller.isLongPressSeeking = false;
+            controller.setLongPressSpeed(true);
+            // 预热雪碧图：进长按就拉接口 + 解码子图，拖动时预览窗才有图可显
+            controller.plPlayerController.prewarmSeekPreview();
+          },
         // 按住后横向拖动＝快进（复用横屏 seek 状态机）；竖向或没动＝仍是倍速
         onLongPressMoveUpdate: (details) {
           if (!active) return;
           final Offset origin = details.offsetFromOrigin;
           final dx = origin.dx.abs();
           final dy = origin.dy.abs();
-          if (!controller.isLongPressSeeking && (dx < 24 || dx < 3 * dy)) {
-            return;
-          }
           final player = controller.plPlayerController;
           if (!controller.isLongPressSeeking) {
+            // 未激活时先过阈值：48px 或横向位移达纵向 2 倍才进 seek，
+            // 防止长按倍速时手指轻微漂移就误进快进（用户反馈太灵敏）
+            if (dx < 48 || dx < 2 * dy) {
+              return;
+            }
             controller.isLongPressSeeking = true;
             controller.longPressSeekBaseDx = origin.dx;
             // 撤掉长按倍速，进入 seek 状态机
@@ -356,8 +360,12 @@ class _FeedItemPage extends StatelessWidget {
               player.seekToPos?.inMilliseconds ??
               player.seekPosition.value * 1000;
           final dragDx = origin.dx - controller.longPressSeekBaseDx;
-          final posDelta = (player.sliderScale * dragDx / feedSize.width)
-              .round();
+          // 竖屏全屏宽比横屏进度条宽得多，原系数下每像素秒数太大（太灵敏）；
+          // 乘 0.4 阻尼，同样滑动距离只走 40% 的进度
+          const damp = 0.4;
+          final posDelta =
+             (player.sliderScale * damp * dragDx / feedSize.width)
+                 .round();
           final newPos = (curPos + posDelta).clamp(
             0,
             player.durationInMilliseconds,

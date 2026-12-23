@@ -3005,17 +3005,27 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
   }
 
-  void _setPreviewIndexFromShot(int seconds) {
-    final shot = videoShot;
-    if (shot case Success(:final response)) {
-      previewIndex.value = max(
-        0,
-        (response.index.where((item) => item <= seconds).length - 2),
-      );
+ void _setPreviewIndexFromShot(int seconds) {
+   final shot = videoShot;
+   if (shot case Success(:final response)) {
+     previewIndex.value = max(
+       0,
+       (response.index.where((item) => item <= seconds).length - 2),
+     );
+   }
+ }
+
+  /// 提前预热雪碧图预览：拉 videoshot 接口 + 预解当前时刻的子图，
+  /// 让后续拖动 seek 时预览窗立刻有图（竖屏长按快进在 onLongPressStart 调用）。
+  void prewarmSeekPreview() {
+    if (!_canUseSeekPreview) {
+      return;
     }
+    showPreview.value = true;
+    unawaited(ensureVideoShot());
   }
 
-  Future<void> ensureVideoShot() async {
+ Future<void> ensureVideoShot() async {
     if (!_canUseSeekPreview) {
       return;
     }
