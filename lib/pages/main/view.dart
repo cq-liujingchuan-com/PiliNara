@@ -19,6 +19,7 @@ import 'package:PiliPlus/utils/mobile_observer.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
@@ -57,6 +58,8 @@ class _MainAppState extends PopScopeState<MainApp>
     }
     // 开启自动 CDN 时，启动后在后台静默测速一次选择最快节点
     AutoCdn.onAppStart();
+    // 定向流量模式只在移动数据下生效：启动时刷新并监听网络类型
+    VideoUtils.initDirectedTraffic();
   }
 
   @override

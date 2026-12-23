@@ -39,13 +39,13 @@ List<SettingsModel> get videoSettings => [
   ),
   SwitchModel(
     title: 'B站定向流量支持',
-    subtitle: '开启后优先联通线路，其次阿里/华为/腾讯，最后海外/移动兜底；仅约束 B 站媒体取址，实际是否免流以运营商计费为准。',
+    subtitle: '仅移动数据下生效（WiFi 不接管）；优先使用 B 站官方云镜像，避开 PCDN/自建节点；实际是否免流以运营商计费为准。',
     leading: const Icon(Icons.perm_data_setting_outlined),
     setKey: SettingBoxKey.directedTraffic,
     onChanged: (value) {
       VideoUtils.setDirectedTraffic(value);
       SmartDialog.showToast(
-        value ? '已开启定向流量模式，重新加载视频后生效' : '已关闭定向流量模式，恢复原有 CDN 设置',
+        value ? '已开启定向流量模式（仅移动数据生效），重新加载视频后生效' : '已关闭定向流量模式，恢复原有 CDN 设置',
       );
     },
   ),

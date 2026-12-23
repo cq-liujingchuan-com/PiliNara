@@ -1,8 +1,5 @@
-import 'dart:convert';
-import 'dart:io';
-
-import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models_new/live/live_room_play_info/codec.dart';
 import 'package:PiliPlus/models_new/live/live_room_play_info/url_info.dart';
 import 'package:PiliPlus/utils/directed_cdn.dart';
@@ -10,45 +7,37 @@ import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  group('DirectedCdn 线路分档', () {
-    test('联通优先，其次主流云厂商，再其他国内，最后海外/移动', () {
-      expect(
-        DirectedCdn.tierOf('cn-sh-cu-01-01.bilivideo.com'),
-        DirectedTier.unicom,
-      );
-      for (final host in [
-        'upos-sz-mirrorali.bilivideo.com',
-        'upos-sz-mirroralio1.bilivideo.com',
-        'upos-sz-mirrorcos.bilivideo.com',
-        'upos-sz-mirrorcoso1.bilivideo.com',
-        'upos-sz-mirrorhw.bilivideo.com',
-        'upos-sz-mirror08h.bilivideo.com',
-        'upos-tf-all-hw.bilivideo.com',
-        'upos-tf-all-tx.bilivideo.com',
-      ]) {
-        expect(DirectedCdn.tierOf(host), DirectedTier.majorCloud, reason: host);
+  group('DirectedCdn 官方镜像判定', () {
+    test('只承认 B 站官方国内云镜像，联通自建节点/海外/PCDN 都不算', () {
+      for (final service in CDNService.values) {
+        final host = service.host;
+        if (host == null) continue;
+        final domestic =
+            !host.contains('akamaized') &&
+            !host.contains('ov.') &&
+            !host.contains('hk-bcache');
+        expect(DirectedCdn.isOfficialMirror(host), domestic, reason: host);
       }
       expect(
-        DirectedCdn.tierOf('cn-sh-ct-01-01.bilivideo.com'),
-        DirectedTier.otherDomestic,
+        DirectedCdn.isOfficialMirror(
+          'https://upos-sz-mirrorali.bilivideo.com/x',
+        ),
+        isTrue,
       );
       expect(
-        DirectedCdn.tierOf('cn-sh-cm-01-01.bilivideo.com'),
-        DirectedTier.overseasOrMobile,
+        DirectedCdn.isOfficialMirror('UPOS-SZ-MIRRORHW.BILIVIDEO.COM'),
+        isTrue,
       );
       for (final host in [
-        'upos-hz-mirrorakam.akamaized.net',
+        'cn-sccd-cu-01-09.bilivideo.com',
+        'cn-sdqd-cu-01-22.bilivideo.com',
         'upos-sz-mirroraliov.bilivideo.com',
-        'upos-sz-mirrorcosov.bilivideo.com',
-        'upos-sz-mirrorhwov.bilivideo.com',
-        'cn-hk-eq-01-01.bilivideo.com',
+        'upos-hz-mirrorakam.akamaized.net',
         'd1--ov-gotcha01.bilivideo.com',
+        'upos-sz-mirrorali.bilivideo.com.mcdn.example.com',
+        '',
       ]) {
-        expect(
-          DirectedCdn.tierOf(host),
-          DirectedTier.overseasOrMobile,
-          reason: host,
-        );
+        expect(DirectedCdn.isOfficialMirror(host), isFalse, reason: host);
       }
     });
 
@@ -67,145 +56,109 @@ void main() {
       );
       expect(DirectedCdn.hostOf(''), '');
     });
-
-    test('节点表在外时退化为内置厂商镜像并按档位排序', () {
-      final plan = DirectedCdn.planHosts(
-        extraHosts: [
-          for (final service in CDNService.values)
-            if (service.host != null) service.host!,
-        ],
-      );
-      expect(plan, isNotEmpty);
-      final tiers = [for (final host in plan) DirectedCdn.tierOf(host).index];
-      expect(tiers, orderedEquals([...tiers]..sort()));
-      expect(tiers.first, DirectedTier.majorCloud.index);
-      expect(plan.toSet().length, plan.length);
-    });
-  });
-
-  group('内置节点资产', () {
-    late Map<String, List<String>> nodes;
-    setUpAll(() {
-      final raw = jsonDecode(File('assets/cdn_nodes.json').readAsStringSync());
-      nodes = {
-        for (final entry in (raw as Map<String, dynamic>).entries)
-          entry.key: (entry.value as List).cast<String>(),
-      };
-    });
-
-    test('全表去重后联通的 59 个节点排最前，其后才是主流厂商', () {
-      final plan = DirectedCdn.planHosts(nodes: nodes);
-      expect(plan.length, greaterThanOrEqualTo(362));
-      expect(plan.toSet().length, plan.length);
-      expect(
-        DirectedCdn.countTier(plan, DirectedTier.unicom, nodes: nodes),
-        59,
-      );
-      for (var i = 0; i < plan.length; i++) {
-        final tier = DirectedCdn.tierOf(plan[i], nodes: nodes);
-        if (i < 59) {
-          expect(tier, DirectedTier.unicom, reason: plan[i]);
-        } else {
-          expect(tier, isNot(DirectedTier.unicom), reason: plan[i]);
-        }
-      }
-      final majorCount = DirectedCdn.countTier(
-        plan,
-        DirectedTier.majorCloud,
-        nodes: nodes,
-      );
-      expect(majorCount, greaterThan(0));
-      expect(
-        DirectedCdn.tierOf(plan[59], nodes: nodes),
-        DirectedTier.majorCloud,
-      );
-      expect(
-        DirectedCdn.countTier(
-          plan,
-          DirectedTier.overseasOrMobile,
-          nodes: nodes,
-        ),
-        greaterThan(0),
-      );
-    });
   });
 
   group('VideoUtils 定向模式接管', () {
-    const src =
-        'https://upos-sz-mirrorcoso1.bilivideo.com/upgcxcode/01/v.m4s'
-        '?os=coso1bv&upsig=abc%2bdef';
-    const cu1 = 'cn-sh-cu-01-01.bilivideo.com';
-    const cu2 = 'cn-bj-cu-02-02.bilivideo.com';
+    const cleanAli =
+        'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/01/v.m4s'
+        '?os=hwbv&upsig=abc%2bdef';
+    const cleanCos =
+        'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/01/v.m4s'
+        '?os=cosbv&upsig=xyz';
+    const cuNode = 'cn-sccd-cu-01-09.bilivideo.com';
 
     setUp(() {
       VideoUtils.setDirectedTraffic(false);
-      VideoUtils.debugDirectedNodes = null;
+      VideoUtils.debugDirectedMobile = null;
+      VideoUtils.customCDNUrl = null;
+      VideoUtils.autoCDN = false;
+      VideoUtils.autoCdnHost = null;
+      VideoUtils.cdnService = CDNService.baseUrl;
+      VideoUtils.disableAudioCDN = false;
     });
 
     tearDown(() {
       VideoUtils.setDirectedTraffic(false);
-      VideoUtils.debugDirectedNodes = null;
+      VideoUtils.debugDirectedMobile = null;
+      VideoUtils.customCDNUrl = null;
+      VideoUtils.autoCDN = false;
+      VideoUtils.autoCdnHost = null;
+      VideoUtils.cdnService = CDNService.baseUrl;
+      VideoUtils.disableAudioCDN = false;
     });
 
-    test('点播/音频/下载忽略手动与自动 CDN，固定使用联通节点并保留签名', () {
-      VideoUtils.debugDirectedNodes = {
-        '上海': ['cn-sh-ct-01-01.bilivideo.com', cu1],
-        '北京': [cu2],
-      };
+    test('移动数据下保留服务端官方非 PCDN 地址，忽略手动/自动/海外设置', () {
+      VideoUtils.debugDirectedMobile = true;
       VideoUtils.customCDNUrl = 'custom.example.test';
       VideoUtils.autoCDN = true;
-      VideoUtils.autoCdnHost = 'upos-sz-mirrorcos.bilivideo.com';
+      VideoUtils.autoCdnHost = CDNService.cos.host;
       VideoUtils.cdnService = CDNService.akamai;
       VideoUtils.disableAudioCDN = true;
-      VideoUtils.directedTraffic = true;
+      VideoUtils.setDirectedTraffic(true);
 
-      final first = VideoUtils.getCdnUrl([src]);
-      final uri = Uri.parse(first);
-      expect([cu1, cu2], contains(uri.host));
-      expect(uri.path, Uri.parse(src).path);
-      expect(uri.query, Uri.parse(src).query);
-      // 同一轮播放生命周期内保持选中节点，不因每次取址而抖动。
-      expect(VideoUtils.getCdnUrl([src]), first);
+      // 服务端给的第一条就是干净的官方镜像：原样使用，不改 host、不动签名。
+      expect(VideoUtils.getCdnUrl([cleanAli, cleanCos]), cleanAli);
       expect(
-        Uri.parse(VideoUtils.getCdnUrl([src], isAudio: true)).host,
-        uri.host,
+        VideoUtils.getCdnUrl([cleanAli], isAudio: true),
+        cleanAli,
       );
-      // 其它显式传入 CDN 的调用方（测速、规则测试）不受定向模式影响。
+      // 官方镜像排在 PCDN 之后也优先选官方那条。
       expect(
-        VideoUtils.getCdnUrl([src], defaultCDNService: CDNService.cos),
-        Uri.parse(src).replace(host: CDNService.cos.host).toString(),
+        VideoUtils.getCdnUrl([
+          'https://upos-sz-mirrorali.bilivideo.com:4483/upgcxcode/01/a.m4s?os=mcdn',
+          cleanCos,
+        ]),
+        cleanCos,
       );
     });
 
-    test('节点表未就绪时先用阿里等主流厂商，绝不用自定义或海外', () {
-      VideoUtils.customCDNUrl = 'custom.example.test';
-      VideoUtils.cdnService = CDNService.akamai;
-      VideoUtils.directedTraffic = true;
-      final uri = Uri.parse(VideoUtils.getCdnUrl([src]));
-      expect(DirectedCdn.tierOf(uri.host), DirectedTier.majorCloud);
-      expect(
-        DirectedCdn.planHosts(
-          extraHosts: [
-            for (final service in CDNService.values)
-              if (service.host != null) service.host!,
-          ],
-        ),
-        contains(uri.host),
-      );
+    test('PCDN 地址改写到官方镜像：回落 443、保留路径与签名', () {
+      VideoUtils.debugDirectedMobile = true;
+      VideoUtils.setDirectedTraffic(true);
+      // 非标端口 + os=mcdn 的镜像地址：同一 host 回落 443。
+      final portUrl = VideoUtils.getCdnUrl([
+        'https://upos-sz-mirrorali.bilivideo.com:4483/upgcxcode/76/83/a.m4s?os=mcdn&upsig=s1',
+      ]);
+      final p1 = Uri.parse(portUrl);
+      expect(p1.host, 'upos-sz-mirrorali.bilivideo.com');
+      expect(p1.hasPort ? p1.port : 443, 443);
+      expect(p1.path, '/upgcxcode/76/83/a.m4s');
+      expect(p1.query, 'os=mcdn&upsig=s1');
+      // 联通自建/PCDN 节点：改到官方兜底镜像，绝不再返回 -cu- 主机。
+      final cuUrl = VideoUtils.getCdnUrl([
+        'https://$cuNode/upgcxcode/29/85/b.m4s?os=hwbv&upsig=s2',
+      ]);
+      final p2 = Uri.parse(cuUrl);
+      expect(p2.host, DirectedCdn.fallbackMirror);
+      expect(p2.path, '/upgcxcode/29/85/b.m4s');
+      expect(p2.query, 'os=hwbv&upsig=s2');
     });
 
-    test('不可替换的 upgcxcode 地址不落回阿里云兜底', () {
-      VideoUtils.directedTraffic = true;
+    test('不可跨 host 的 /v1/resource 与受保护前缀保持原样', () {
+      VideoUtils.debugDirectedMobile = true;
+      VideoUtils.setDirectedTraffic(true);
+      const resource =
+          'https://upos-sz-mirrorali.bilivideo.com:8082/v1/resource/abc?os=mcdn';
+      expect(VideoUtils.getCdnUrl([resource]), resource);
       const blocked = 'https://bvc-api.bilivideo.com/upgcxcode/01/a.m4s?sig=x';
       expect(VideoUtils.getCdnUrl([blocked]), blocked);
     });
 
-    test('直播只在服务端返回的 host 中按档位选，忽略手填直播 CDN', () {
-      VideoUtils.debugDirectedNodes = {
-        '上海': [cu1, 'cn-sh-cm-01-01.bilivideo.com'],
-      };
+    test('WiFi 下定向模式不接管，沿用原有自定义 CDN', () {
+      VideoUtils.debugDirectedMobile = false;
+      VideoUtils.customCDNUrl = 'custom.example.test';
+      VideoUtils.setDirectedTraffic(true);
+      final uri = Uri.parse(VideoUtils.getCdnUrl([cleanAli]));
+      expect(uri.host, 'custom.example.test');
+      expect(uri.path, Uri.parse(cleanAli).path);
+      expect(uri.query, Uri.parse(cleanAli).query);
+      expect(VideoUtils.effectiveCdnDesc(), contains('待命'));
+    });
+
+    test('直播只在移动数据下接管：忽略手填 CDN，用服务端首个 host', () {
+      VideoUtils.debugDirectedMobile = true;
       VideoUtils.liveCdnUrl = 'https://manual.live.example.test';
-      VideoUtils.directedTraffic = true;
+      VideoUtils.setDirectedTraffic(true);
       final codec = CodecItem(
         codecName: 'avc',
         currentQn: LiveQuality.origin,
@@ -213,16 +166,15 @@ void main() {
         baseUrl: '/live-bvc/123.flv?key=abc',
         urlInfo: [
           UrlInfo(host: 'https://cn-sh-cm-01-01.bilivideo.com', extra: '&a=1'),
-          UrlInfo(host: 'https://$cu1', extra: '&a=2'),
-          UrlInfo(host: 'https://cn-sh-cm-01-02.bilivideo.com', extra: '&a=3'),
+          UrlInfo(host: 'https://$cuNode', extra: '&a=2'),
         ],
       );
       expect(
         VideoUtils.getLiveCdnUrl(codec),
-        'https://$cu1/live-bvc/123.flv?key=abc&a=2',
+        'https://cn-sh-cm-01-01.bilivideo.com/live-bvc/123.flv?key=abc&a=1',
       );
-      // 关闭定向模式后仍尊重原有手填直播 CDN。
-      VideoUtils.setDirectedTraffic(false);
+      // WiFi 下不接管，仍尊重原有手填直播 CDN。
+      VideoUtils.debugDirectedMobile = false;
       expect(
         VideoUtils.getLiveCdnUrl(codec),
         'https://manual.live.example.test/live-bvc/123.flv?key=abc&a=1',

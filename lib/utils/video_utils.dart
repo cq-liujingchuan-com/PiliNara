@@ -1,4 +1,4 @@
-import 'dart:math';
+import 'dart:async';
 
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
@@ -10,6 +10,7 @@ import 'package:PiliPlus/utils/cdn_node_store.dart';
 import 'package:PiliPlus/utils/directed_cdn.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart'
     show kDebugMode, debugPrint, visibleForTesting;
 
@@ -23,15 +24,24 @@ abstract final class VideoUtils {
   static String? liveCdnUrl = Pref.liveCdnUrl;
   static bool disableAudioCDN = Pref.disableAudioCDN;
 
-  /// 定向流量模式：开启后接管点播/音频/直播/下载的选路，优先联通线路。
+  /// 定向流量模式：开启后仅在移动数据下接管点播/音频/直播/下载的选路，
+  /// 优先使用 B 站官方云镜像，避开 PCDN 与不可靠的自建边缘节点。
   static bool directedTraffic = Pref.directedTraffic;
-  /// 测试注入节点表，正式运行始终读取 [CdnNodeStore.nodesOrNull]。
+
+  /// 当前是否处于移动数据，由 [initDirectedTraffic] 订阅系统网络类型维护。
+  static bool directedOnMobile = false;
+
+  /// 测试注入网络类型；null 表示读取 [directedOnMobile]。
   @visibleForTesting
-  static Map<String, List<String>>? debugDirectedNodes;
-  static List<String>? _directedPlan;
-  static Map<String, List<String>>? _directedPlanNodes;
-  static int _directedIndex = 0;
+  static bool? debugDirectedMobile;
+
+  static StreamSubscription<List<ConnectivityResult>>? _directedNetSub;
   static String? _directedCurrentHost;
+
+  /// 定向模式此刻是否生效：开关打开且处于移动数据。WiFi 下免流不适用，
+  /// 不接管选路，沿用用户原有 CDN 设置。
+  static bool get directedActive =>
+      directedTraffic && (debugDirectedMobile ?? directedOnMobile);
 
   static const _proxyTf = 'proxy-tf-all-ws.bilivideo.com';
 
@@ -87,9 +97,12 @@ abstract final class VideoUtils {
   /// 当前生效 CDN 的展示文本：自定义节点优先反查节点表标注地区运营商
   static String effectiveCdnDesc() {
     if (directedTraffic) {
+      if (!directedActive) {
+        return '定向流量待命（仅移动数据生效，WiFi 沿用原 CDN 设置）';
+      }
       final host = _directedCurrentHost;
       return host == null
-          ? '定向流量（联通优先）'
+          ? '定向流量（移动数据·官方镜像）'
           : '定向流量：${CdnNodeStore.labelOf(host) ?? host}';
     }
     if (autoCDN) {
@@ -105,62 +118,93 @@ abstract final class VideoUtils {
     return CdnNodeStore.labelOf(host) ?? '自定义：$host';
   }
 
-  /// 切换定向流量模式；开启时立即预加载节点表，关闭后恢复原有 CDN 设置。
+  /// 切换定向流量模式；开启时刷新网络类型监听，关闭后恢复原有 CDN 设置。
   static void setDirectedTraffic(bool value) {
     directedTraffic = value;
-    _directedPlan = null;
-    _directedPlanNodes = null;
-    _directedIndex = 0;
     _directedCurrentHost = null;
     if (value) {
       CdnNodeStore.load();
+      initDirectedTraffic();
+    } else {
+      directedOnMobile = false;
+      _directedNetSub?.cancel();
+      _directedNetSub = null;
     }
   }
 
-  /// 生成/复用本次会话的候选表；节点表从异步加载变为可用时重建并重新挑选。
-  static List<String> _ensureDirectedPlan() {
-    final nodes = debugDirectedNodes ?? CdnNodeStore.nodesOrNull;
-    if (nodes == null && debugDirectedNodes == null) {
-      // 冷启动直接带着已保存的开关进入时不会经过 setDirectedTraffic，
-      // 这里补一次预加载；完成后 nodes 身份变化会自动重建候选表。
-      CdnNodeStore.load();
+  static bool _isMobileNetwork(List<ConnectivityResult> result) =>
+      result.contains(ConnectivityResult.mobile) &&
+      !result.contains(ConnectivityResult.wifi);
+
+  /// 应用启动时调用：若定向模式已开启，刷新并监听当前网络类型。
+  static void initDirectedTraffic() {
+    if (!directedTraffic) {
+      return;
     }
-    final cached = _directedPlan;
-    if (cached != null && identical(nodes, _directedPlanNodes)) {
-      return cached;
-    }
-    final plan = DirectedCdn.planHosts(
-      nodes: nodes,
-      extraHosts: [
-        for (final service in CDNService.values)
-          if (service.host != null) service.host!,
-      ],
-    );
-    _directedPlan = plan;
-    _directedPlanNodes = nodes;
-    if (plan.isEmpty) {
-      _directedIndex = 0;
-      _directedCurrentHost = null;
-      return plan;
-    }
-    // 节点表到位后，在联通档位内随机挑一个起点，避免所有用户都挤在同一个节点。
-    final unicomCount = DirectedCdn.countTier(
-      plan,
-      DirectedTier.unicom,
-      nodes: nodes,
-    );
-    _directedIndex = unicomCount > 1 ? Random().nextInt(unicomCount) : 0;
-    if (cached != null) {
-      _directedCurrentHost = null;
-    }
-    return plan;
+    unawaited(_refreshDirectedNetwork());
+    _directedNetSub ??= Connectivity().onConnectivityChanged.listen((result) {
+      directedOnMobile = _isMobileNetwork(result);
+    });
   }
 
-  static String _pickDirectedHost() {
-    final plan = _ensureDirectedPlan();
-    final host = plan[_directedIndex % plan.length];
-    _directedCurrentHost = host;
-    return host;
+  static Future<void> _refreshDirectedNetwork() async {
+    try {
+      final result = await Connectivity().checkConnectivity();
+      directedOnMobile = _isMobileNetwork(result);
+    } catch (_) {
+      // 平台不支持或测试环境：保守视为非移动数据，不接管选路。
+      directedOnMobile = false;
+    }
+  }
+
+  /// 定向模式取址：
+  /// 1. 优先保留服务端下发的官方镜像且非 PCDN 地址（https 443、/upgcxcode/、os 非 mcdn）；
+  /// 2. 否则把可跨 host 复用的 /upgcxcode/ PCDN 地址改写到官方镜像并回落 443；
+  /// 3. 都不可用时保留服务端原始首条地址，绝不落到 `-cu-` 自建节点。
+  static String _pickDirectedUrl(Iterable<String> urls) {
+    final list = urls.toList();
+    if (list.isEmpty) {
+      _directedCurrentHost = null;
+      return '';
+    }
+    for (final url in list) {
+      final uri = Uri.tryParse(url);
+      if (uri == null || uri.host.isEmpty) {
+        continue;
+      }
+      final port = uri.hasPort ? uri.port : 443;
+      if (DirectedCdn.isOfficialMirror(uri.host) &&
+          uri.scheme == 'https' &&
+          port == 443 &&
+          uri.path.contains('/upgcxcode/') &&
+          uri.queryParameters['os'] != 'mcdn') {
+        _directedCurrentHost = uri.host;
+        return url;
+      }
+    }
+    for (final url in list) {
+      final uri = Uri.tryParse(url);
+      if (uri == null || uri.host.isEmpty) {
+        continue;
+      }
+      final host = uri.host.toLowerCase();
+      // 只有 /upgcxcode/ 路径与签名可跨 host 复用；/v1/resource 等 PCDN 路径保持原样。
+      if (!uri.path.contains('/upgcxcode/')) {
+        continue;
+      }
+      if (!_isReplaceableMediaHost(host) && !_mirrorRegex.hasMatch(url)) {
+        continue;
+      }
+      final target = DirectedCdn.isOfficialMirror(host)
+          ? host
+          : DirectedCdn.fallbackMirror;
+      _directedCurrentHost = target;
+      return uri.replace(scheme: 'https', host: target, port: 443).toString();
+    }
+    final first = list.first;
+    final host = Uri.tryParse(first)?.host;
+    _directedCurrentHost = (host == null || host.isEmpty) ? null : host;
+    return first;
   }
 
   /// [customHost] 显式指定自定义节点（节点测速用）；未传时按 [applyCustomCDN]
@@ -173,15 +217,13 @@ abstract final class VideoUtils {
     bool isAudio = false,
   }) {
     final isDirectedCall =
-        directedTraffic &&
+        directedActive &&
         applyCustomCDN &&
         customHost == null &&
         defaultCDNService == null;
     if (isDirectedCall) {
       // 定向模式接管点播/音频/下载：忽略手动 CDN、自动 CDN 与音频例外。
-      // backupUrl 只用于旁路枚举分支，实际 host 由 customHost 决定。
-      customHost = _pickDirectedHost();
-      defaultCDNService = CDNService.backupUrl;
+      return _pickDirectedUrl(urls);
     } else {
       defaultCDNService ??= cdnService;
       customHost ??= applyCustomCDN
@@ -282,16 +324,10 @@ abstract final class VideoUtils {
 
   static String getLiveCdnUrl(CodecItem e, {int index = 0}) {
     final urlInfo = e.urlInfo.getOrFirst(index);
-    if (directedTraffic) {
-      // 直播沿用服务端返回的 host+extra 配对，只在原列表内按优先级挑选，
-      // 不套用点播节点，也不采用手填的直播 CDN。
-      final ranked = DirectedCdn.sortByTier(
-        e.urlInfo,
-        (item) => item.host,
-        nodes: CdnNodeStore.nodesOrNull,
-      );
-      final picked = ranked.isEmpty ? urlInfo : ranked.first;
-      return picked.host + e.baseUrl + picked.extra;
+    if (directedActive) {
+      // 定向模式忽略手填直播 CDN，直接用服务端按当前网络调度的首个 host+extra；
+      // 不再按 `-cu-` 线路重排，避免选中不可达的自建节点。
+      return urlInfo.host + e.baseUrl + urlInfo.extra;
     }
     return (liveCdnUrl ?? urlInfo.host) + e.baseUrl + urlInfo.extra;
   }
