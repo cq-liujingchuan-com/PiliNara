@@ -71,6 +71,16 @@ List<SettingsModel> get videoSettings => [
     setKey: SettingBoxKey.cdnSpeedTest,
     defaultVal: true,
   ),
+  const SwitchModel(
+    title: '多线程拉流加速',
+    subtitle:
+        '点播视频由本机代理拆成 4 路并发向 CDN 拉取，再按顺序交给播放器，'
+        '单连接被限速时能明显跑快；直播与纯音频不生效。'
+        '开关后重新打开视频生效，若播放异常可关闭。',
+    leading: Icon(Icons.bolt_outlined),
+    setKey: SettingBoxKey.cdnAccel,
+    defaultVal: true,
+  ),
   SwitchModel(
     title: '音频不跟随 CDN 设置',
     subtitle: '直接采用备用 URL，可解决部分视频无声',

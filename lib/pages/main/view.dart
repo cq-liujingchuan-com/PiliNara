@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:PiliPlus/common/style.dart';
@@ -12,6 +13,7 @@ import 'package:PiliPlus/pages/main/controller.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/app_scheme.dart';
 import 'package:PiliPlus/utils/auto_cdn.dart';
+import 'package:PiliPlus/utils/cdn_accelerator.dart';
 import 'package:PiliPlus/utils/desktop/tray_controller.dart';
 import 'package:PiliPlus/utils/desktop/window_controller.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
@@ -58,6 +60,8 @@ class _MainAppState extends PopScopeState<MainApp>
     }
     // 开启自动 CDN 时，启动后在后台静默测速一次选择最快节点
     AutoCdn.onAppStart();
+    // 多线程拉流加速的本机回环代理：提前拉起，首个视频就能直接走加速
+    unawaited(CdnAccelerator.instance.start());
     // 定向流量模式只在移动数据下生效：启动时刷新并监听网络类型
     VideoUtils.initDirectedTraffic();
   }

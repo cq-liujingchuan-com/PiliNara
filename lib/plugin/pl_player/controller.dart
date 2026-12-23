@@ -56,6 +56,7 @@ import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:PiliPlus/utils/auto_cdn.dart';
+import 'package:PiliPlus/utils/cdn_accelerator.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:canvas_danmaku/canvas_danmaku.dart';
@@ -1373,6 +1374,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (onlyPlayAudio.value) {
         video = audio;
       } else {
+        video = _accelerateVideo(video, dataSource);
         // dely_open need provide length
         video =
             ('edl://'
@@ -1384,12 +1386,29 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             '%${dataSource is FileSource ? utf8.encode(audio).length : audio.length}%$audio');
       }
       audioFilterExtras(_audioVolume, map: extras);
+    } else {
+      video = _accelerateVideo(video, dataSource);
     }
     return Media(
       video,
       start: _playbackResume?.pendingTarget ?? start,
       extras: extras.isEmpty ? null : extras,
     );
+  }
+
+  /// 点播视频交给本机多连接代理：拆成多路 Range 并发拉取再按序回写。
+  /// 直播、纯音频（码率低，单连接足够）、本地文件或关闭开关时原样返回；
+  /// 代理未启动/绑定失败时 [CdnAccelerator.rewrite] 也会原样返回，不影响播放。
+  /// 只改写交给 mpv 的地址，[dataSource] 仍保留真实 CDN 地址，自动 CDN
+  /// 比较 host、切换节点都照旧工作。
+  String _accelerateVideo(String url, DataSource dataSource) {
+    if (isLive ||
+        onlyPlayAudio.value ||
+        dataSource is! NetworkSource ||
+        !Pref.cdnAccel) {
+      return url;
+    }
+    return CdnAccelerator.instance.rewrite(url);
   }
 
   /// 重开当前媒体；[host] 非空时先把当前网络源里的视频/音频地址改写到该 CDN，

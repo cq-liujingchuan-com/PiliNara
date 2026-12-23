@@ -787,6 +787,10 @@ abstract final class Pref {
     return value is String && value.isNotEmpty ? value : null;
   }
 
+  /// 多线程拉流加速：点播视频拆成多路 Range 并发拉取（默认开启）
+  static bool get cdnAccel =>
+      _setting.get(SettingBoxKey.cdnAccel, defaultValue: true);
+
   /// 定向流量模式：优先联通线路，其次主流云厂商，最后海外/移动兜底
   static bool get directedTraffic =>
       _setting.get(SettingBoxKey.directedTraffic, defaultValue: false);

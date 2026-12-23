@@ -57,6 +57,7 @@ abstract final class SettingBoxKey {
       customCDNUrl = 'customCDNUrl',
       autoCDN = 'autoCDN',
       autoCdnHost = 'autoCdnHost',
+      cdnAccel = 'cdnAccel',
       directedTraffic = 'directedTraffic',
       disableAudioCDN = 'disableAudioCDN',
       autoPiP = 'autoPiP',
