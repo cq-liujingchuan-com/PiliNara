@@ -1,0 +1,147 @@
+import 'package:PiliPlus/models/common/video/cdn_type.dart';
+import 'package:PiliPlus/utils/auto_cdn.dart';
+import 'package:PiliPlus/utils/video_utils.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  group('VideoUtils.switchCdnHost', () {
+    test('可跨 host 的 /upgcxcode/ 地址换节点并回落 443，签名原样保留', () {
+      const source =
+          'http://upos-sz-mirrorali.bilivideo.com:4483/upgcxcode/01/v.m4s?os=hwbv&upsig=a%2Bb';
+      final result = VideoUtils.switchCdnHost(source, CDNService.cos.host!);
+      final uri = Uri.parse(result!);
+      expect(uri.scheme, 'https');
+      expect(uri.host, CDNService.cos.host!);
+      expect(uri.hasPort ? uri.port : 443, 443);
+      expect(uri.path, '/upgcxcode/01/v.m4s');
+      expect(uri.query, 'os=hwbv&upsig=a%2Bb');
+    });
+
+    test('已是目标 host 的标准 https 地址原样返回', () {
+      const source =
+          'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/01/v.m4s?os=hwbv';
+      expect(VideoUtils.switchCdnHost(source, CDNService.cos.host!), source);
+    });
+
+    test('不可移植路径、空值与空 host 不被破坏', () {
+      const resource =
+          'https://upos-sz-mirrorali.bilivideo.com:8082/v1/resource/abc?os=mcdn';
+      expect(
+        VideoUtils.switchCdnHost(resource, CDNService.cos.host!),
+        resource,
+      );
+      expect(VideoUtils.switchCdnHost(null, CDNService.cos.host!), isNull);
+      expect(VideoUtils.switchCdnHost('', CDNService.cos.host!), '');
+      const source =
+          'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/01/v.m4s';
+      expect(VideoUtils.switchCdnHost(source, ''), source);
+    });
+  });
+
+  group('VideoUtils.urlForHost', () {
+    const clean =
+        'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/01/v.m4s?os=hwbv&upsig=abc';
+    test('普通云镜像由 /upgcxcode/ 样本改写生成', () {
+      final url = VideoUtils.urlForHost([clean], CDNService.hw.host!);
+      final uri = Uri.parse(url!);
+      expect(uri.host, CDNService.hw.host);
+      expect(uri.query, 'os=hwbv&upsig=abc');
+    });
+
+    test('akamai 只接受样本里自带签名的地址，不能拿别家签名改写', () {
+      expect(VideoUtils.urlForHost([clean], CDNService.akamai.host!), isNull);
+      const akamai =
+          'https://upos-hz-mirrorakam.akamaized.net/upgcxcode/01/v.m4s?hdnts=xyz';
+      expect(
+        VideoUtils.urlForHost([clean, akamai], CDNService.akamai.host!),
+        akamai,
+      );
+    });
+
+    test('不可移植的 PCDN 样本无法生成其他节点地址', () {
+      const pcdn =
+          'https://upos-sz-mirrorali.bilivideo.com:8082/v1/resource/abc';
+      expect(VideoUtils.urlForHost([pcdn], CDNService.cos.host!), isNull);
+      expect(VideoUtils.urlForHost([clean], ''), isNull);
+    });
+  });
+
+  group('AutoCdn 选路', () {
+    const ali = 'upos-sz-mirrorali.bilivideo.com';
+    const cos = 'upos-sz-mirrorcos.bilivideo.com';
+    const hw = 'upos-sz-mirrorhw.bilivideo.com';
+
+    test('没有当前节点时取速度最高的可用节点，忽略失败与非法值', () {
+      final pick = AutoCdn.selectForTesting([
+        (host: ali, speed: 1.2),
+        (host: cos, speed: null),
+        (host: hw, speed: 3.5),
+        (host: 'x.example', speed: 0),
+        (host: 'y.example', speed: double.nan),
+      ], null);
+      expect(pick?.host, hw);
+      expect(pick?.speed, 3.5);
+    });
+
+    test('当前节点仍然很快且领先不足时不切，避免打断播放', () {
+      final results = [
+        (host: ali, speed: 3.0),
+        (host: cos, speed: 3.6),
+      ];
+      expect(AutoCdn.selectForTesting(results, ali), isNull);
+    });
+
+    test('别的节点明显更快时切到最快的那个', () {
+      final pick = AutoCdn.selectForTesting([
+        (host: ali, speed: 1.0),
+        (host: cos, speed: 3.0),
+        (host: hw, speed: 5.0),
+      ], ali);
+      expect(pick?.host, hw);
+    });
+
+    test('当前节点测速失败时切到最快可用节点', () {
+      final pick = AutoCdn.selectForTesting([
+        (host: ali, speed: null),
+        (host: cos, speed: 0.8),
+        (host: hw, speed: 2.4),
+      ], ali);
+      expect(pick?.host, hw);
+    });
+
+    test('当前节点已确认打不开时强制排除它，即使它测速最快', () {
+      final pick = AutoCdn.selectForTesting(
+        [
+          (host: ali, speed: 8.0),
+          (host: cos, speed: 1.0),
+          (host: hw, speed: 4.0),
+        ],
+        ali,
+        forceSwitch: true,
+      );
+      expect(pick?.host, hw);
+    });
+
+    test('除当前节点外全部不可用时不乱切，全部失败返回 null', () {
+      expect(
+        AutoCdn.selectForTesting(
+          [
+            (host: ali, speed: 8.0),
+            (host: cos, speed: null),
+            (host: hw, speed: 0),
+          ],
+          ali,
+          forceSwitch: true,
+        ),
+        isNull,
+      );
+      expect(
+        AutoCdn.selectForTesting([
+          (host: ali, speed: null),
+          (host: cos, speed: null),
+        ], ali),
+        isNull,
+      );
+    });
+  });
+}

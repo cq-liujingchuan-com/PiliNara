@@ -4,30 +4,36 @@ import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/utils/cdn_node_store.dart';
 import 'package:PiliPlus/utils/cdn_speed_tester.dart';
+import 'package:PiliPlus/utils/directed_cdn.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
-import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart'
+    show kDebugMode, debugPrint, visibleForTesting;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 
-/// 自动 CDN：在「应用启动」与「播放卡顿/链接打开失败」两种场景下测速，
-/// 自动选中当前网络下最快的可用节点并持久化。
+/// 自动 CDN：WiFi 与移动数据下都在可用节点里选最快的那个，并持久化。
 ///
 /// 触发条件：
 /// - 启动：开启自动 CDN 后，启动完成延迟 [startupDelay] 在后台静默测速一次；
+/// - 换网：WiFi/移动数据切换后重新测速，旧网络的最快节点在新网络未必可用；
 /// - 卡顿：连续缓冲达到 [stallThreshold]，或 [stallWindow] 内出现
 ///   [stallCountThreshold] 次不短于 [minStallForCount] 的缓冲；
-/// - 打不开：播放器报告链接打开失败时立即测速（最短间隔 [openFailedRetry]）；
-/// - 卡顿触发受 [cooldown] 限制，避免反复测速消耗流量。
+/// - 打不开：播放器报告链接打开失败时立即测速，不等卡顿阈值；
+/// - 卡顿触发受 [cooldown] 限制；打不开有独立的 [openFailedRetry] 重试间隔。
+/// - 即使没开启自动 CDN，卡顿/打不开也会触发故障兜底，不会一直卡在坏节点。
 ///
 /// 测速与选择：
 /// - 候选为内置点播 CDN 节点 + 当前节点，并发小流量探测（每节点最多
 ///   [autoSampleBytes]、[autoSampleDuration]，首包后计时）；
+/// - 定向流量模式只在官方国内云镜像里选；
 /// - 取速度最高的可用节点；当前节点仍可用且新节点优势不足
 ///   （[switchRatio]/[strongSwitchRatio]）时保持当前节点，避免无谓切换；
-/// - 切换后写回设置；卡顿场景下仅在播放器仍处于缓冲时按原进度重拉流，
-///   播放已自行恢复则不打断，新节点在后续取流时生效。
+/// - 当前节点测速失败或确认打不开时直接换到其余节点里最快的；
+/// - 切换后写回设置，并把当前播放源改写到新 host 按原进度重拉；卡顿/换网
+///   场景下播放已自行恢复则不打断，新节点在后续取流时生效。
 abstract final class AutoCdn {
   /// 连续缓冲多久算「该换个节点了」
   static const Duration stallThreshold = Duration(seconds: 3);
@@ -55,9 +61,10 @@ abstract final class AutoCdn {
   static const Duration autoSampleDuration = Duration(seconds: 2);
   static const Duration autoTimeout = Duration(seconds: 3);
 
-  /// 启动/卡顿场景并发数（卡顿场景降低并发，避免测速进一步抢占播放带宽）
-  static const int startupConcurrency = 4;
-  static const int stallConcurrency = 2;
+  /// 测速并发数：不通的节点会一直等到 [autoTimeout]，并发太低会让故障
+  /// 切换拖到十几秒；统一用 6 路，一轮全量测速最坏约 2~3 个超时周期。
+  static const int startupConcurrency = 6;
+  static const int stallConcurrency = 6;
 
   /// 速度阈值与切换迟滞（MB/s）
   static const double minUsefulSpeed = 0.5;
@@ -70,16 +77,26 @@ abstract final class AutoCdn {
   static DateTime? _stallStart;
   static final List<DateTime> _stallEnds = [];
   static DateTime? _lastAttempt;
+  static DateTime? _lastOpenFailedAttempt;
   static bool _running = false;
+  static _Trigger? _runningTrigger;
+  static bool _pendingOpenFailed = false;
   static Object? _owner;
-  static void Function()? _reload;
+  static void Function(String host, bool force)? _reload;
+  static String? _activeHost;
+  // 应用级常驻监听，随进程存活，不随播放器释放。
+  // ignore: cancel_subscriptions
+  static StreamSubscription<List<ConnectivityResult>>? _networkSub;
+  static Timer? _networkTimer;
 
-  /// 定向流量模式开启时停用自动测速与自动切节点，避免把流量切回普通 CDN。
-  static bool get enabled => Pref.autoCDN && !VideoUtils.directedTraffic;
+  /// 故障兜底永远可用：即使没开「自动 CDN」、或在定向流量模式/WiFi 下，
+  /// 当前节点打不开或卡死也会测速换到可用节点；定向模式只测官方镜像。
+  static bool get enabled => true;
 
   /// 应用启动时调用：开启自动 CDN 则延迟后台测速一次（静默、不打断播放）。
   static void onAppStart() {
-    if (!enabled) {
+    _listenNetwork();
+    if (!Pref.autoCDN) {
       return;
     }
     _startupTimer?.cancel();
@@ -90,9 +107,40 @@ abstract final class AutoCdn {
           trigger: _Trigger.startup,
           notify: false,
           reload: false,
+          currentHost: _activeHost,
         ),
       );
     });
+  }
+
+  /// 网络切换（WiFi/移动数据/切卡）后重新测速：旧网络选出的最快节点在
+  /// 新网络下可能不可达。仅在已开启自动 CDN 时主动重选，故障时仍会兜底。
+  static void _listenNetwork() {
+    if (_networkSub != null) {
+      return;
+    }
+    try {
+      _networkSub = Connectivity().onConnectivityChanged.listen((_) {
+        _networkTimer?.cancel();
+        _networkTimer = Timer(const Duration(milliseconds: 1200), () {
+          _networkTimer = null;
+          if (!Pref.autoCDN) {
+            return;
+          }
+          _lastAttempt = null;
+          unawaited(
+            _runTest(
+              trigger: _Trigger.network,
+              notify: false,
+              reload: true,
+              currentHost: _activeHost,
+            ),
+          );
+        });
+      });
+    } catch (_) {
+      // 测试环境或平台不支持网络监听时忽略，不影响播放失败兜底。
+    }
   }
 
   /// 播放器缓冲状态回调：记录卡顿并按阈值触发测速。
@@ -100,7 +148,8 @@ abstract final class AutoCdn {
   static void onBufferingChanged(
     bool buffering, {
     Object? owner,
-    void Function()? reload,
+    void Function(String host, bool force)? reload,
+    String? currentHost,
   }) {
     if (owner != null) {
       _owner = owner;
@@ -108,9 +157,13 @@ abstract final class AutoCdn {
     if (reload != null) {
       _reload = reload;
     }
+    if (currentHost != null && currentHost.isNotEmpty) {
+      _activeHost = currentHost;
+    }
     if (!enabled) {
       _owner = null;
       _reload = null;
+      _activeHost = null;
       _resetStallState();
       return;
     }
@@ -140,14 +193,33 @@ abstract final class AutoCdn {
           trigger: _Trigger.stall,
           notify: true,
           reload: true,
+          currentHost: _activeHost,
         ),
       );
     });
   }
 
   /// 播放器报「链接打开失败」：不用等满阈值，直接测速
-  static void onOpenFailed() {
-    if (!enabled || _running) {
+  static void onOpenFailed({
+    Object? owner,
+    String? currentHost,
+    void Function(String host, bool force)? reload,
+  }) {
+    if (owner != null) {
+      _owner = owner;
+    }
+    if (reload != null) {
+      _reload = reload;
+    }
+    if (currentHost != null && currentHost.isNotEmpty) {
+      _activeHost = currentHost;
+    }
+    if (_running) {
+      // 启动/换网/卡顿测速进行中又报打不开：等当前轮结束立刻补一轮
+      // 故障测速，不能被「正在测速」直接吞掉。
+      if (_runningTrigger != _Trigger.openFailed) {
+        _pendingOpenFailed = true;
+      }
       return;
     }
     unawaited(
@@ -155,6 +227,7 @@ abstract final class AutoCdn {
         trigger: _Trigger.openFailed,
         notify: true,
         reload: true,
+        currentHost: currentHost ?? _activeHost,
       ),
     );
   }
@@ -166,6 +239,8 @@ abstract final class AutoCdn {
     }
     _owner = null;
     _reload = null;
+    _activeHost = null;
+    _pendingOpenFailed = false;
     _resetStallState();
   }
 
@@ -187,6 +262,7 @@ abstract final class AutoCdn {
           trigger: _Trigger.stall,
           notify: true,
           reload: true,
+          currentHost: _activeHost,
         ),
       );
     }
@@ -197,14 +273,19 @@ abstract final class AutoCdn {
       return true;
     }
     final last = _lastAttempt;
+    if (trigger == _Trigger.openFailed) {
+      final failedAt = _lastOpenFailedAttempt;
+      return failedAt == null || now.difference(failedAt) >= openFailedRetry;
+    }
     if (last == null) {
       return true;
     }
     final elapsed = now.difference(last);
     return switch (trigger) {
       _Trigger.stall => elapsed >= cooldown,
-      _Trigger.openFailed => elapsed >= openFailedRetry,
+      _Trigger.openFailed => true,
       _Trigger.startup => true,
+      _Trigger.network => true,
     };
   }
 
@@ -212,22 +293,31 @@ abstract final class AutoCdn {
     required _Trigger trigger,
     required bool notify,
     required bool reload,
+    String? currentHost,
+    bool force = false,
   }) async {
     if (!enabled || _running) {
       return;
     }
     final now = DateTime.now();
-    if (!_canTrigger(trigger, now)) {
+    if (!force && !_canTrigger(trigger, now)) {
       return;
     }
     _running = true;
+    _runningTrigger = trigger;
     // 启动测速只是预热选节点，不能占用卡顿/打开失败场景的冷却时间：
     // 否则刚启动测过一次，几秒后播放卡顿会被 5 分钟冷却挡住
     if (trigger != _Trigger.startup) {
       _lastAttempt = now;
+      if (trigger == _Trigger.openFailed) {
+        _lastOpenFailedAttempt = now;
+      }
     }
     CdnSpeedTester? tester;
     try {
+      if (trigger == _Trigger.network) {
+        await VideoUtils.refreshNetworkType();
+      }
       tester = CdnSpeedTester(
         maxBytes: autoSampleBytes,
         maxDuration: autoSampleDuration,
@@ -237,29 +327,39 @@ abstract final class AutoCdn {
       if (!enabled) {
         return;
       }
-      final currentHost = VideoUtils.autoCdnHost;
-      final candidates = _buildCandidates(sample, currentHost);
+      final host = currentHost ?? VideoUtils.autoCdnHost;
+      final candidates = _buildCandidates(sample, host);
       if (candidates.isEmpty) {
         return;
       }
       final results = await _measureAll(
         tester,
         candidates,
-        concurrency: trigger == _Trigger.startup
+        concurrency: trigger == _Trigger.startup || trigger == _Trigger.network
             ? startupConcurrency
             : stallConcurrency,
       );
       if (!enabled) {
         return;
       }
-      final pick = _select(results, currentHost);
-      if (pick == null || pick.host == currentHost) {
+      final pick = _select(
+        results,
+        host,
+        forceSwitch: trigger == _Trigger.openFailed,
+      );
+      if (pick == null || pick.host == host) {
         return;
       }
       await _apply(
         pick,
         notify: notify,
         reload: reload,
+        forceReload: trigger == _Trigger.openFailed,
+        reason: switch (trigger) {
+          _Trigger.openFailed => '当前 CDN 不可用',
+          _Trigger.stall => '网络卡顿',
+          _ => '',
+        },
       );
     } catch (e) {
       if (kDebugMode) {
@@ -268,10 +368,27 @@ abstract final class AutoCdn {
     } finally {
       tester?.dispose();
       _running = false;
+      _runningTrigger = null;
+      if (_pendingOpenFailed) {
+        _pendingOpenFailed = false;
+        // 真实播放失败优先于冷却时间：当前轮一结束立刻补测。
+        unawaited(
+          _runTest(
+            trigger: _Trigger.openFailed,
+            notify: true,
+            reload: true,
+            currentHost: _activeHost,
+            force: true,
+          ),
+        );
+      }
     }
   }
 
-  static List<_Candidate> _buildCandidates(BaseItem sample, String? currentHost) {
+  static List<_Candidate> _buildCandidates(
+    BaseItem sample,
+    String? currentHost,
+  ) {
     final seen = <String>{};
     final candidates = <_Candidate>[];
     for (final service in CDNService.values) {
@@ -279,26 +396,25 @@ abstract final class AutoCdn {
       if (host == null || host.isEmpty || !seen.add(host)) {
         continue;
       }
-      final url = VideoUtils.getCdnUrl(
-        sample.playUrls,
-        defaultCDNService: service,
-        applyCustomCDN: false,
-      );
-      if (Uri.tryParse(url)?.host != host) {
-        // 例如 akamai 需要原始签名 URL，样本里没有对应节点时跳过
+      // 定向流量下只在官方国内云镜像里择优，避免把免流流量切到非白名单节点。
+      if (VideoUtils.directedActive && !DirectedCdn.isOfficialMirror(host)) {
+        continue;
+      }
+      // 每个候选都必须有一条真实可下载的地址：用样本的 /upgcxcode/ 路径
+      // 改写生成；akamai 需要自己的签名地址，样本里没有就跳过。
+      final url = VideoUtils.urlForHost(sample.playUrls, host);
+      if (url == null) {
         continue;
       }
       candidates.add(_Candidate(host, url, service.desc));
     }
     if (currentHost != null &&
         currentHost.isNotEmpty &&
-        seen.add(currentHost)) {
-      final url = VideoUtils.getCdnUrl(
-        sample.playUrls,
-        customHost: currentHost,
-        applyCustomCDN: false,
-      );
-      if (Uri.tryParse(url)?.host == currentHost) {
+        seen.add(currentHost) &&
+        (!VideoUtils.directedActive ||
+            DirectedCdn.isOfficialMirror(currentHost))) {
+      final url = VideoUtils.urlForHost(sample.playUrls, currentHost);
+      if (url != null) {
         candidates.add(_Candidate(currentHost, url, currentHost));
       }
     }
@@ -332,16 +448,51 @@ abstract final class AutoCdn {
     return results;
   }
 
-  static _NodeResult? _select(List<_NodeResult> results, String? currentHost) {
+  /// 测试注入：把测速结果交给真实选路逻辑，返回选中节点与速度。
+  @visibleForTesting
+  static ({String host, double speed})? selectForTesting(
+    List<({String host, double? speed})> results,
+    String? currentHost, {
+    bool forceSwitch = false,
+  }) {
+    final pick = _select(
+      [
+        for (final result in results)
+          _NodeResult(result.host, result.host, result.speed),
+      ],
+      currentHost,
+      forceSwitch: forceSwitch,
+    );
+    if (pick == null) {
+      return null;
+    }
+    return (host: pick.host, speed: pick.speed!);
+  }
+
+  /// 从测速结果里挑出要用的节点。
+  ///
+  /// [forceSwitch] 用于「当前节点打不开」：即使测速时它还能勉强下载，也强制
+  /// 排除它，改选其余可用节点里最快的那个。
+  static _NodeResult? _select(
+    List<_NodeResult> results,
+    String? currentHost, {
+    bool forceSwitch = false,
+  }) {
     final valid = results.where((result) {
       final speed = result.speed;
-      return speed != null && speed.isFinite && speed > 0;
+      if (speed == null || !speed.isFinite || speed <= 0) {
+        return false;
+      }
+      if (forceSwitch && result.host == currentHost) {
+        return false;
+      }
+      return true;
     }).toList()..sort((a, b) => b.speed!.compareTo(a.speed!));
     if (valid.isEmpty) {
       return null;
     }
     final best = valid.first;
-    if (currentHost == null || currentHost.isEmpty) {
+    if (forceSwitch || currentHost == null || currentHost.isEmpty) {
       return best;
     }
     if (best.host == currentHost) {
@@ -373,6 +524,8 @@ abstract final class AutoCdn {
     _NodeResult pick, {
     required bool notify,
     required bool reload,
+    required bool forceReload,
+    required String reason,
   }) async {
     final host = pick.host;
     VideoUtils.autoCDN = true;
@@ -381,19 +534,21 @@ abstract final class AutoCdn {
     await GStorage.setting.put(SettingBoxKey.autoCdnHost, host);
     if (notify) {
       final label = CdnNodeStore.labelOf(host) ?? pick.label;
+      final prefix = reason.isEmpty ? '已自动切换' : reason;
       SmartDialog.showToast(
-        '网络卡顿，已自动切换到 $label'
+        '$prefix，已切换到 $label'
         '（${pick.speed!.toStringAsPrecision(3)}MB/s）',
       );
     }
     if (reload) {
-      // 调用方会在播放器仍缓冲时才真正重拉，已恢复播放则不打断
-      _reload?.call();
+      // force=true 表示当前节点已确认打不开，无论是否还在缓冲都立刻重拉；
+      // 卡顿/换网场景由播放器判断仍处于缓冲才重拉，已恢复播放则不打断。
+      _reload?.call(host, forceReload);
     }
   }
 }
 
-enum _Trigger { startup, stall, openFailed }
+enum _Trigger { startup, network, stall, openFailed }
 
 final class _Candidate {
   const _Candidate(this.host, this.url, this.label);

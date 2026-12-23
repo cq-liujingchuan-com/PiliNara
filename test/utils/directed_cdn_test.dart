@@ -87,11 +87,11 @@ void main() {
       VideoUtils.disableAudioCDN = false;
     });
 
-    test('移动数据下保留服务端官方非 PCDN 地址，忽略手动/自动/海外设置', () {
+    test('移动数据下保留服务端官方非 PCDN 地址，忽略手动/海外设置', () {
       VideoUtils.debugDirectedMobile = true;
       VideoUtils.customCDNUrl = 'custom.example.test';
-      VideoUtils.autoCDN = true;
-      VideoUtils.autoCdnHost = CDNService.cos.host;
+      VideoUtils.autoCDN = false;
+      VideoUtils.autoCdnHost = null;
       VideoUtils.cdnService = CDNService.akamai;
       VideoUtils.disableAudioCDN = true;
       VideoUtils.setDirectedTraffic(true);
@@ -110,6 +110,26 @@ void main() {
         ]),
         cleanCos,
       );
+    });
+
+    test('定向模式采用自动 CDN 选出的最快官方镜像，非官方 host 一律忽略', () {
+      VideoUtils.debugDirectedMobile = true;
+      VideoUtils.setDirectedTraffic(true);
+
+      // 自动测速选中腾讯云 cos：即使服务端首条是阿里云，也改写到 cos，签名不动。
+      VideoUtils.autoCDN = true;
+      VideoUtils.autoCdnHost = CDNService.cos.host;
+      expect(VideoUtils.getCdnUrl([cleanAli, cleanCos]), cleanCos);
+      final rewritten = Uri.parse(cleanAli).replace(host: CDNService.cos.host);
+      expect(VideoUtils.getCdnUrl([cleanAli]), rewritten.toString());
+      expect(
+        VideoUtils.getCdnUrl([cleanAli], isAudio: true),
+        rewritten.toString(),
+      );
+
+      // 自动结果若被污染成非官方节点，定向模式绝不采用。
+      VideoUtils.autoCdnHost = cuNode;
+      expect(VideoUtils.getCdnUrl([cleanAli]), cleanAli);
     });
 
     test('PCDN 地址改写到官方镜像：回落 443、保留路径与签名', () {

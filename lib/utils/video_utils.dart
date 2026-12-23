@@ -157,16 +157,73 @@ abstract final class VideoUtils {
     }
   }
 
+  /// 供自动 CDN 在网络切换后立即刷新网络类型，避免沿用旧网络的判定。
+  static Future<void> refreshNetworkType() => _refreshDirectedNetwork();
+
+  /// 把已经取好的点播地址换到另一条 CDN：只改写可跨 host 复用的
+  /// /upgcxcode/ 路径，签名、查询串与码率路径原样保留，端口统一回落 443。
+  /// 不可移植的路径（如 /v1/resource）或非媒体地址原样返回。
+  static String? switchCdnHost(String? url, String host) {
+    if (url == null || url.isEmpty) {
+      return url;
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty || host.isEmpty) {
+      return url;
+    }
+    if (uri.host == host &&
+        uri.scheme == 'https' &&
+        (!uri.hasPort || uri.port == 443)) {
+      return url;
+    }
+    if (!uri.path.contains('/upgcxcode/')) {
+      return url;
+    }
+    return uri.replace(scheme: 'https', host: host, port: 443).toString();
+  }
+
+  /// 为自动测速生成某个节点可直接下载的地址：优先取服务端下发的可跨 host
+  /// 复用 /upgcxcode/ 路径改写；Akamai 使用自己的签名地址，不参与改写。
+  static String? urlForHost(Iterable<String> urls, String host) {
+    if (host.isEmpty) {
+      return null;
+    }
+    for (final url in urls) {
+      final uri = Uri.tryParse(url);
+      if (uri == null || uri.host.isEmpty) {
+        continue;
+      }
+      if (uri.host == host &&
+          uri.scheme == 'https' &&
+          (!uri.hasPort || uri.port == 443)) {
+        return url;
+      }
+      if (host == CDNService.akamai.host) {
+        continue;
+      }
+      if (!uri.path.contains('/upgcxcode/') ||
+          !_isReplaceableMediaHost(uri.host)) {
+        continue;
+      }
+      return switchCdnHost(url, host);
+    }
+    return null;
+  }
+
   /// 定向模式取址：
   /// 1. 优先保留服务端下发的官方镜像且非 PCDN 地址（https 443、/upgcxcode/、os 非 mcdn）；
   /// 2. 否则把可跨 host 复用的 /upgcxcode/ PCDN 地址改写到官方镜像并回落 443；
   /// 3. 都不可用时保留服务端原始首条地址，绝不落到 `-cu-` 自建节点。
-  static String _pickDirectedUrl(Iterable<String> urls) {
+  static String _pickDirectedUrl(
+    Iterable<String> urls, {
+    String? preferredHost,
+  }) {
     final list = urls.toList();
     if (list.isEmpty) {
       _directedCurrentHost = null;
       return '';
     }
+    Uri? standardFallback;
     for (final url in list) {
       final uri = Uri.tryParse(url);
       if (uri == null || uri.host.isEmpty) {
@@ -178,9 +235,18 @@ abstract final class VideoUtils {
           port == 443 &&
           uri.path.contains('/upgcxcode/') &&
           uri.queryParameters['os'] != 'mcdn') {
-        _directedCurrentHost = uri.host;
-        return url;
+        if (preferredHost == null || uri.host == preferredHost) {
+          _directedCurrentHost = uri.host;
+          return url;
+        }
+        standardFallback ??= uri;
       }
+    }
+    // 服务端下发的官方镜像都可用且签名可跨官方镜像复用；自动模式选出的
+    // 最快官方镜像即使不在本次下发列表里，也改写到它。
+    if (preferredHost != null && standardFallback != null) {
+      _directedCurrentHost = preferredHost;
+      return standardFallback.replace(host: preferredHost).toString();
     }
     for (final url in list) {
       final uri = Uri.tryParse(url);
@@ -195,9 +261,11 @@ abstract final class VideoUtils {
       if (!_isReplaceableMediaHost(host) && !_mirrorRegex.hasMatch(url)) {
         continue;
       }
-      final target = DirectedCdn.isOfficialMirror(host)
-          ? host
-          : DirectedCdn.fallbackMirror;
+      final target =
+          preferredHost ??
+          (DirectedCdn.isOfficialMirror(host)
+              ? host
+              : DirectedCdn.fallbackMirror);
       _directedCurrentHost = target;
       return uri.replace(scheme: 'https', host: target, port: 443).toString();
     }
@@ -222,8 +290,14 @@ abstract final class VideoUtils {
         customHost == null &&
         defaultCDNService == null;
     if (isDirectedCall) {
-      // 定向模式接管点播/音频/下载：忽略手动 CDN、自动 CDN 与音频例外。
-      return _pickDirectedUrl(urls);
+      // 定向模式接管点播/音频/下载：忽略手动 CDN 与音频例外，但采用自动
+      // CDN 在官方镜像里测出的最快节点（仅限官方镜像，守住免流范围）。
+      final autoHost = autoCDN ? autoCdnHost : null;
+      final preferred =
+          autoHost != null && DirectedCdn.isOfficialMirror(autoHost)
+          ? DirectedCdn.hostOf(autoHost)
+          : null;
+      return _pickDirectedUrl(urls, preferredHost: preferred);
     } else {
       defaultCDNService ??= cdnService;
       customHost ??= applyCustomCDN

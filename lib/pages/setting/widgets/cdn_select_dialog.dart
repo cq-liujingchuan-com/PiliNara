@@ -78,7 +78,8 @@ Future<void> applyCdnSelectResult(
       await GStorage.setting.put(SettingBoxKey.autoCDN, enabled);
       SmartDialog.showToast(
         enabled ? '已开启自动 CDN$toastSuffix' : '已关闭自动 CDN$toastSuffix',
-      );  }
+      );
+  }
 }
 
 /// CDN 对话框共用列表项：选项使用 radio 明确单选状态，选中项使用强调色。
@@ -112,7 +113,8 @@ class M3eOptionItem extends StatelessWidget {
     final secondary = selected
         ? colorScheme.onSecondaryContainer
         : colorScheme.onSurfaceVariant;
-    final effectiveLeading = leading ??
+    final effectiveLeading =
+        leading ??
         (selectionControl
             ? Icon(
                 selected
@@ -248,11 +250,11 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
   /// 自动项副标题：没开时是说明，开了显示当前测速选中的节点
   String get _autoSubtitle {
     if (!VideoUtils.autoCDN) {
-      return '启动时及播放卡顿时自动测速，选择最快节点';
+      return 'WiFi/移动数据下自动选最快可用节点，节点不通时自动切换';
     }
     final host = VideoUtils.autoCdnHost;
     return host == null
-        ? '已开启，将在启动时和卡顿时自动测速'
+        ? '已开启，将在启动、切换网络和播放异常时自动测速'
         : '当前节点：${CdnNodeStore.labelOf(host) ?? host}';
   }
 
@@ -345,8 +347,7 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
                         ),
                       )
                     : null,
-                onTap: () =>
-                    Navigator.pop(context, CdnBuiltinResult(service)),
+                onTap: () => Navigator.pop(context, CdnBuiltinResult(service)),
               ),
             const SizedBox(height: 8),
             const Divider(height: 1, indent: 8, endIndent: 8),

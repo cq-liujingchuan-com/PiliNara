@@ -162,8 +162,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   late final Rx<FullscreenLayout> fullscreenLayout = Pref.fullscreenLayout.obs;
   bool editingFullscreenLayout = false;
 
-  bool get usesFullscreenLayout =>
-      isFullScreen.value && !isLive && !isPipMode;
+  bool get usesFullscreenLayout => isFullScreen.value && !isLive && !isPipMode;
 
   Future<void> saveFullscreenLayout(FullscreenLayout layout) async {
     await Pref.saveFullscreenLayout(layout);
@@ -201,6 +200,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   late final tryLook = !Accounts.get(AccountType.video).isLogin && Pref.p1080;
 
   late DataSource dataSource;
+  int? _rotate;
+  Volume? _audioVolume;
 
   Timer? _timer;
 
@@ -214,9 +215,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     required String bvid,
     required int cid,
   }) =>
-      dataStatus.value == DataStatus.loaded &&
-      _bvid == bvid &&
-      this.cid == cid;
+      dataStatus.value == DataStatus.loaded && _bvid == bvid && this.cid == cid;
 
   /// 视频播放速度
   double get playbackSpeed => _playbackSpeed.value;
@@ -588,8 +587,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       (tempPlayerConf ? 0 : Pref.videoSaturation).obs;
   late final RxInt videoGamma = (tempPlayerConf ? 0 : Pref.videoGamma).obs;
   late final RxInt videoHue = (tempPlayerConf ? 0 : Pref.videoHue).obs;
-  late final RxInt audioDelayMs =
-      (tempPlayerConf ? 0 : Pref.audioDelayMs).obs;
+  late final RxInt audioDelayMs = (tempPlayerConf ? 0 : Pref.audioDelayMs).obs;
   Timer? _videoPictureSaveTimer;
 
   late int? cacheVideoQa = PlatformUtils.isMobile || Platform.isLinux
@@ -825,7 +823,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   @visibleForTesting
-  PlPlayerController.forTesting(Player player) : _videoPlayerController = player {
+  PlPlayerController.forTesting(Player player)
+    : _videoPlayerController = player {
     _playerCount = 1;
     enableHeart = false;
     _startListeners(player);
@@ -931,11 +930,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     resetAllVideoPictureParameters(persist: false);
   }
 
-  int _normalizeVideoPictureParameter(num value) =>
-      value.round().clamp(
+  int _normalizeVideoPictureParameter(num value) => value
+      .round()
+      .clamp(
         videoPictureParameterMin,
         videoPictureParameterMax,
-      ).toInt();
+      )
+      .toInt();
 
   RxInt? _videoPictureParameterState(String property) => switch (property) {
     'brightness' => videoBrightness,
@@ -1120,6 +1121,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       _epid = epid;
       _seasonId = seasonId;
       _pgcType = pgcType;
+      _rotate = rotate;
+      _audioVolume = volume;
 
       if (showSeekPreview) {
         _clearPreview();
@@ -1333,6 +1336,22 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
     }
 
+    assert(!isLive || seekTo == null);
+    await player.open(_buildMedia(dataSource, start: seekTo), play: false);
+    applyVideoPictureParameters(player);
+  }
+
+  /// 当前网络源实际使用的 CDN host（自动 CDN 以它作为「当前节点」比较）。
+  String? get _sourceHost {
+    final source = dataSource;
+    if (source is! NetworkSource) {
+      return null;
+    }
+    return Uri.tryParse(source.videoSource)?.host;
+  }
+
+  /// 用当前 [dataSource]、播放状态与临时配置拼出要交给 mpv 的媒体。
+  Media _buildMedia(DataSource dataSource, {Duration? start}) {
     final Map<String, String> extras = {
       if (dataSource is FileSource)
         'cache': 'no'
@@ -1346,7 +1365,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       },
       // 直播返回的流可能仍包含视频轨，按当前音频模式选择文件级视频轨。
       'vid': onlyPlayAudio.value ? 'no' : 'auto',
-      'video-rotate': ?rotate?.toString(),
+      'video-rotate': ?_rotate?.toString(),
     };
 
     String video = dataSource.videoSource;
@@ -1359,31 +1378,41 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             ('edl://'
             '!no_chapters;'
             // '!delay_open,media_type=video;'
-            '%${isFileSource ? utf8.encode(video).length : video.length}%$video;'
+            '%${dataSource is FileSource ? utf8.encode(video).length : video.length}%$video;'
             '!new_stream;!no_chapters;'
             // '!delay_open,media_type=audio;'
-            '%${isFileSource ? utf8.encode(audio).length : audio.length}%$audio');
+            '%${dataSource is FileSource ? utf8.encode(audio).length : audio.length}%$audio');
       }
-      audioFilterExtras(volume, map: extras);
+      audioFilterExtras(_audioVolume, map: extras);
     }
-
-    assert(!isLive || seekTo == null);
-    await player.open(
-      Media(
-        video,
-        start: _playbackResume?.pendingTarget ?? seekTo,
-        extras: extras.isEmpty ? null : extras,
-      ),
-      play: false,
+    return Media(
+      video,
+      start: _playbackResume?.pendingTarget ?? start,
+      extras: extras.isEmpty ? null : extras,
     );
-    applyVideoPictureParameters(player);
   }
 
-  Future<void>? refreshPlayer() {
-    if (dataSource is FileSource) {
+  /// 重开当前媒体；[host] 非空时先把当前网络源里的视频/音频地址改写到该 CDN，
+  /// 用于自动 CDN 切换后真正用新节点重新拉流，而不是重开旧地址。
+  Future<void>? refreshPlayer({String? host}) {
+    if (dataSource is FileSource || isLive) {
       return null;
     }
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
+      if (host != null && host.isNotEmpty && dataSource is NetworkSource) {
+        final source = dataSource;
+        final video = VideoUtils.switchCdnHost(source.videoSource, host);
+        final audio = VideoUtils.switchCdnHost(source.audioSource, host);
+        if (video == source.videoSource && audio == source.audioSource) {
+          return null;
+        }
+        final next = NetworkSource(videoSource: video!, audioSource: audio);
+        dataSource = next;
+        return ctr.open(
+          _buildMedia(next, start: ctr.state.position),
+          play: true,
+        );
+      }
       var media = ctr.current.last;
       if (!isLive) {
         media = media.copyWith(
@@ -1550,17 +1579,22 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         if (isBuffering.value != buffering) {
           isBuffering.value = buffering;
         }
-        // 自动 CDN：连续卡顿超过阈值就测速切到最快节点（未开启时内部直接返回）
-        AutoCdn.onBufferingChanged(
-          buffering,
-          owner: this,
-          reload: () {
-            // 测速期间缓冲已恢复就不重拉，避免打断正常播放
-            if (isBuffering.value) {
-              unawaited(refreshPlayer());
-            }
-          },
-        );
+        // 自动 CDN：只对点播网络源生效。连续卡顿超阈值或当前节点不可用时
+        // 测速选出最快可用节点，并真正用新 host 重新拉流。
+        if (!isLive && dataSource is NetworkSource) {
+          AutoCdn.onBufferingChanged(
+            buffering,
+            owner: this,
+            currentHost: _sourceHost,
+            reload: (host, force) {
+              // 卡顿/换网时缓冲已恢复就不重拉，避免打断正常播放；
+              // 已确认打不开（force）则无论状态如何都立刻换节点重拉。
+              if (force || isBuffering.value) {
+                unawaited(refreshPlayer(host: host));
+              }
+            },
+          );
+        }
         if (!playerStatus.isCompleted) {
           _stopWakeLockTimer();
           _updatePlaybackState();
@@ -1605,7 +1639,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               // if (kDebugMode) {
               //   debugPrint("_buffered.value: ${_buffered.value}");
               // }
-              if (isBuffering.value && buffered.value == 0) {
+              final failed = isBuffering.value && buffered.value == 0;
+              if (failed) {
                 final customHost = VideoUtils.customCDNUrl;
                 SmartDialog.showToast(
                   customHost == null
@@ -1615,8 +1650,21 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                       ? const Duration(milliseconds: 500)
                       : const Duration(milliseconds: 3000),
                 );
-                // 链接直接打不开（如 TLS 握手失败）就不用等满阈值了
-                AutoCdn.onOpenFailed();
+              }
+              // 链接直接打不开（如 TLS 握手失败）不用等满卡顿阈值：测速排除
+              // 当前失败节点并换到最快可用节点；即使播放器已退出缓冲也照样触发。
+              if (!isLive &&
+                  dataSource is NetworkSource &&
+                  (isBuffering.value || buffered.value == 0)) {
+                AutoCdn.onOpenFailed(
+                  owner: this,
+                  currentHost: _sourceHost,
+                  reload: (host, force) {
+                    unawaited(refreshPlayer(host: host));
+                  },
+                );
+              }
+              if (failed) {
                 refreshPlayer();
               }
             }),
@@ -1650,7 +1698,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Future<void> seekTo(Duration position, {bool userInitiated = true}) async {
     if (_playerCount == 0) return;
     if (userInitiated) {
-      if (_processing || _nativePosition == null ||
+      if (_processing ||
+          _nativePosition == null ||
           _playbackResume?.hasUserTarget == true) {
         (_playbackResume ??= PlaybackResume()).selectByUser(position);
         await _updatePlaybackResume();
@@ -1681,7 +1730,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     try {
       final seconds = double.tryParse(player.getProperty('time-pos'));
       if (seconds == null || !seconds.isFinite || seconds < 0) return null;
-      return Duration(microseconds: (seconds * Duration.microsecondsPerSecond).round());
+      return Duration(
+        microseconds: (seconds * Duration.microsecondsPerSecond).round(),
+      );
     } catch (_) {
       return null;
     }
@@ -1689,8 +1740,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   Future<void>? _updatePlaybackResume() {
     final resume = _playbackResume;
-    if (_processing || _playerCount == 0 ||
-        dataStatus.value != DataStatus.loaded || resume?.pendingTarget == null) {
+    if (_processing ||
+        _playerCount == 0 ||
+        dataStatus.value != DataStatus.loaded ||
+        resume?.pendingTarget == null) {
       return null;
     }
     // 应用的 loaded 和 open Future 均早于原生就绪，不能用界面的预设位置确认。
@@ -2366,7 +2419,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }) {
     // 旧页面退出时播放器可能已换源，指定视频的上报只读取该页的状态。
     final resume = bvid != null || cid != null
-        ? playbackResume : _playbackResume;
+        ? playbackResume
+        : _playbackResume;
     if (resume?.pendingTarget != null) {
       return null;
     }
@@ -3005,15 +3059,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
   }
 
- void _setPreviewIndexFromShot(int seconds) {
-   final shot = videoShot;
-   if (shot case Success(:final response)) {
-     previewIndex.value = max(
-       0,
-       (response.index.where((item) => item <= seconds).length - 2),
-     );
-   }
- }
+  void _setPreviewIndexFromShot(int seconds) {
+    final shot = videoShot;
+    if (shot case Success(:final response)) {
+      previewIndex.value = max(
+        0,
+        (response.index.where((item) => item <= seconds).length - 2),
+      );
+    }
+  }
 
   /// 提前预热雪碧图预览：拉 videoshot 接口 + 预解当前时刻的子图，
   /// 让后续拖动 seek 时预览窗立刻有图（竖屏长按快进在 onLongPressStart 调用）。
@@ -3025,7 +3079,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     unawaited(ensureVideoShot());
   }
 
- Future<void> ensureVideoShot() async {
+  Future<void> ensureVideoShot() async {
     if (!_canUseSeekPreview) {
       return;
     }
