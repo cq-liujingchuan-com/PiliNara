@@ -1645,6 +1645,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         }
         if (event.startsWith("Failed to open https://") ||
             event.startsWith("Can not open external file https://") ||
+            // 多连接加速失败时 mpv 报的是本机回环地址，同样要交给自动 CDN 换源
+            event.startsWith("Failed to open http://127.0.0.1:") ||
+            event.startsWith("Can not open external file http://127.0.0.1:") ||
             //tcp: ffurl_read returned 0xdfb9b0bb
             //tcp: ffurl_read returned 0xffffff99
             event.startsWith('tcp: ffurl_read returned ')) {

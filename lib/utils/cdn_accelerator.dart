@@ -1,6 +1,6 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
-import 'dart:typed_data';
 
 /// 点播视频多连接拉流加速：在本机回环地址上开一个只读的 HTTP 代理，
 /// 把播放器对视频地址的一路顺序读取，拆成 [connections] 路 HTTP Range
@@ -155,7 +155,7 @@ class CdnAccelerator {
         await _proxySimple(request, url, rawRange);
         return;
       }
-      await _relaySplit(request, url, start, requestedEnd);
+      await _relaySplit(request, url, start, requestedEnd, rawRange);
     } catch (_) {
       try {
         await response.close();
@@ -254,14 +254,19 @@ class CdnAccelerator {
     }
   }
 
-  /// 多连接分片：首片直接流式回写给播放器（不额外等一整片），
-  /// 其余分片并发预取，按序写出；写一片再补一片，内存上限约
-  /// (connections - 1) * chunkSize。
+  /// 多连接分片：每一片由独立连接流式拉取，按序写回下游。
+  ///
+  /// 当前片边到边写，不等待整片下完；后续片在内存里排队，窗口大小等于
+  /// [connections]。这样即使上游很慢，下游拿到的也是连续数据流，不会出现
+  /// 「等一批分片全部下完才吐一次」的长间隔（播放器的网络读超时会把它
+  /// 当成断流）。某一片重试后仍失败时，从下游尚未写出的位置起退回单连接
+  /// 顺序拉取，不截断、不丢字节。
   Future<void> _relaySplit(
     HttpRequest request,
     String url,
     int start,
     int? requestedEnd,
+    String? rawRange,
   ) async {
     final response = request.response;
     final firstEnd = requestedEnd != null &&
@@ -272,10 +277,8 @@ class CdnAccelerator {
     try {
       first = await _open(url, 'GET', 'bytes=$start-$firstEnd');
     } catch (_) {
-      response.statusCode = HttpStatus.badGateway;
-      try {
-        await response.close();
-      } catch (_) {}
+      // 连第一片都拉不到：退回普通单连接透传，由上游返回真实状态。
+      await _proxySimple(request, url, rawRange);
       return;
     }
     final contentRange = _parseContentRange(
@@ -344,71 +347,85 @@ class CdnAccelerator {
     final totalChunks = remainingStart <= end
         ? ((end - remainingStart + 1) + chunkSize - 1) ~/ chunkSize
         : 0;
-    final job = _RelayJob();
-    final pending = <Future<Uint8List>>[];
-    var nextSchedule = 0;
-    final workers = connections - 1;
+    final window = connections < 1 ? 1 : connections;
+    final active = ListQueue<_ChunkJob>();
+    var nextChunk = 0;
+    var nextByte = start;
+    Object? fatal;
+    var downstreamBroken = false;
 
-    int chunkStart(int index) => remainingStart + index * chunkSize;
-    int chunkEnd(int index) {
-      final chunkStartAt = chunkStart(index);
-      final candidate = chunkStartAt + chunkSize - 1;
-      return candidate < end ? candidate : end;
+    void markFailed(Object error) {
+      if (fatal != null || downstreamBroken) return;
+      fatal = error;
+      for (final job in active) {
+        job.cancelled = true;
+        job.wake();
+      }
     }
 
-    void fill() {
-      while (pending.length < workers && nextSchedule < totalChunks) {
-        final index = nextSchedule++;
-        final future = _fetchChunk(
-          url,
-          chunkStart(index),
-          chunkEnd(index),
-          job,
+    void scheduleMore() {
+      while (fatal == null &&
+          active.length < window &&
+          nextChunk < totalChunks) {
+        final index = nextChunk++;
+        final chunkStart = remainingStart + index * chunkSize;
+        final candidate = chunkStart + chunkSize - 1;
+        final job = _ChunkJob(
+          start: chunkStart,
+          end: candidate < end ? candidate : end,
         );
-        // 下游提前断开时这些分片可能没人 await，先挂上忽略避免未处理异常。
-        pending.add(future..ignore());
+        active.add(job);
+        unawaited(_pumpJob(job, url, total, onFailed: markFailed));
       }
     }
 
-    fill();
+    final head = _ChunkJob(start: start, end: chunk0End);
+    active.add(head);
+    unawaited(
+      _pumpJob(head, url, total, initial: first, onFailed: markFailed),
+    );
+    scheduleMore();
+
     try {
-      await _pipeLimited(first, response, chunk0End - start + 1);
-    } catch (_) {
-      job.cancelled = true;
-      for (final future in pending) {
-        future.ignore();
+      while (active.isNotEmpty) {
+        final job = active.first;
+        while (true) {
+          if (fatal != null) throw fatal!;
+          final piece = job.take();
+          if (piece != null) {
+            try {
+              response.add(piece);
+              await response.flush();
+            } catch (_) {
+              downstreamBroken = true;
+              rethrow;
+            }
+            nextByte += piece.length;
+            continue;
+          }
+          if (job.done) break;
+          await job.waitForChange();
+        }
+        active.removeFirst();
+        scheduleMore();
       }
+      await response.close();
+      return;
+    } catch (_) {
+      for (final job in active) {
+        job.cancelled = true;
+        job.wake();
+      }
+      active.clear();
+    }
+    if (downstreamBroken || fatal == null || nextByte > end) {
       try {
         await response.close();
       } catch (_) {}
       return;
     }
-
-    var failed = false;
-    for (var i = 0; i < totalChunks; i++) {
-      final Uint8List bytes;
-      try {
-        bytes = await pending.removeAt(0);
-      } catch (_) {
-        failed = true;
-        break;
-      }
-      fill();
-      try {
-        response.add(bytes);
-        await response.flush();
-      } catch (_) {
-        failed = true;
-        break;
-      }
-    }
-    if (failed) job.cancelled = true;
-    for (final future in pending) {
-      future.ignore();
-    }
-    try {
-      await response.close();
-    } catch (_) {}
+    // 分片链路失败：从下游尚未写出的位置起用单连接顺序补齐剩余字节。
+    await _relayFallback(response, url, nextByte, end, total);
   }
 
   /// 原样流式转发（不拆分）。
@@ -423,83 +440,162 @@ class CdnAccelerator {
     await downstream.close();
   }
 
-  /// 只回写前 [limit] 字节（首片）；不关闭下游响应。
-  Future<void> _pipeLimited(
-    HttpClientResponse upstream,
-    HttpResponse downstream,
-    int limit,
-  ) async {
-    var sent = 0;
-    await for (final data in upstream.timeout(_idleTimeout)) {
-      if (sent >= limit) break;
-      List<int> piece = data;
-      if (sent + piece.length > limit) {
-        piece = piece.sublist(0, limit - sent);
-      }
-      downstream.add(piece);
-      sent += piece.length;
-      await downstream.flush();
-      if (sent >= limit) break;
-    }
-    if (sent != limit) {
-      throw const HttpException('upstream ended before first chunk complete');
-    }
-  }
-
-  Future<Uint8List> _fetchChunk(
+  /// 拉取一片 [job] 的字节，边收边放进它的缓冲。
+  ///
+  /// 上游返回的区间比请求短时，从断点继续请求剩余部分；中途失败也从
+  /// [job.pos] 续传，已经收到的字节不丢。连续 [_maxAttempts] 次没有任何
+  /// 进展才判定这一片失败，通过 [onFailed] 通知协调者。
+  Future<void> _pumpJob(
+    _ChunkJob job,
     String url,
-    int start,
-    int end,
-    _RelayJob job,
-  ) async {
-    Object? lastError;
-    for (var attempt = 1; attempt <= _maxAttempts; attempt++) {
-      if (job.cancelled) throw const _CancelledException();
-      if (attempt > 1) {
-        await Future<void>.delayed(Duration(milliseconds: 120 * (attempt - 1)));
-        if (job.cancelled) throw const _CancelledException();
-      }
-      HttpClientResponse? upstream;
+    int total, {
+    HttpClientResponse? initial,
+    required void Function(Object error) onFailed,
+  }) async {
+    var upstream = initial;
+    var failures = 0;
+    while (!job.cancelled && job.pos <= job.end) {
+      final from = job.pos;
+      final to = job.end;
+      var progressed = false;
+      var expected = 0;
       try {
-        upstream = await _open(url, 'GET', 'bytes=$start-$end');
+        if (upstream == null) {
+          upstream = await _open(url, 'GET', 'bytes=$from-$to');
+        }
+        if (job.cancelled) {
+          await _drainQuietly(upstream);
+          return;
+        }
         if (upstream.statusCode != HttpStatus.partialContent) {
           final code = upstream.statusCode;
-          await _drainQuietly(upstream);
           throw HttpException('unexpected status $code');
         }
         final range = _parseContentRange(
           upstream.headers.value(HttpHeaders.contentRangeHeader),
         );
-        if (range == null || range.start != start) {
-          await _drainQuietly(upstream);
+        if (range == null ||
+            range.start != from ||
+            (range.total != null && range.total != total)) {
           throw const HttpException('bad content-range');
         }
-        final last = range.last < end ? range.last : end;
-        final expected = last - start + 1;
+        final last = range.last < to ? range.last : to;
+        expected = last - from + 1;
         if (expected <= 0) {
-          await _drainQuietly(upstream);
           throw const HttpException('empty chunk');
         }
-        final builder = BytesBuilder(copy: false);
         await for (final data in upstream.timeout(_idleTimeout)) {
-          if (job.cancelled) throw const _CancelledException();
-          builder.add(data);
-          if (builder.length > expected) {
-            throw const HttpException('chunk overflow');
-          }
+          if (job.cancelled) break;
+          if (data.isEmpty) continue;
+          final List<int> piece =
+              data.length > expected ? data.sublist(0, expected) : data;
+          job.push(piece);
+          job.pos += piece.length;
+          expected -= piece.length;
+          progressed = true;
+          failures = 0;
+          if (expected == 0) break;
         }
-        final bytes = builder.takeBytes();
-        if (bytes.length != expected) {
-          throw HttpException('short chunk ${bytes.length}/$expected');
+        if (job.cancelled) return;
+        if (expected > 0) {
+          throw const HttpException('short chunk');
         }
-        return bytes;
+        upstream = null;
       } catch (error) {
-        lastError = error;
         await _drainQuietly(upstream);
-        if (error is _CancelledException) rethrow;
+        upstream = null;
+        if (job.cancelled) return;
+        failures = progressed ? 1 : failures + 1;
+        if (failures >= _maxAttempts) {
+          onFailed(error);
+          return;
+        }
+        await Future<void>.delayed(Duration(milliseconds: 120 * failures));
       }
     }
-    throw HttpException('chunk $start-$end failed: $lastError');
+    if (job.cancelled) return;
+    if (job.pos > job.end) job.finish();
+  }
+
+  /// 分片失败后的兜底：从 [from] 到 [end] 用一条连接顺序拉取并写回。
+  /// 此时响应头已经发出，只能续写正文；再失败才关闭下游交给播放器重连。
+  Future<void> _relayFallback(
+    HttpResponse response,
+    String url,
+    int from,
+    int end,
+    int total,
+  ) async {
+    var pos = from;
+    var failures = 0;
+    var downstreamBroken = false;
+    try {
+      while (pos <= end) {
+        final requestStart = pos;
+        HttpClientResponse? upstream;
+        var progressed = false;
+        var expected = 0;
+        try {
+          upstream = await _open(url, 'GET', 'bytes=$requestStart-$end');
+          if (upstream.statusCode != HttpStatus.partialContent) {
+            final code = upstream.statusCode;
+            throw HttpException('unexpected status $code');
+          }
+          final range = _parseContentRange(
+            upstream.headers.value(HttpHeaders.contentRangeHeader),
+          );
+          if (range == null ||
+              range.start != requestStart ||
+              (range.total != null && range.total != total)) {
+            throw const HttpException('bad content-range');
+          }
+          final last = range.last < end ? range.last : end;
+          expected = last - requestStart + 1;
+          if (expected <= 0) {
+            throw const HttpException('empty fallback range');
+          }
+          await for (final data in upstream.timeout(_idleTimeout)) {
+            if (data.isEmpty) continue;
+            final List<int> piece =
+                data.length > expected ? data.sublist(0, expected) : data;
+            try {
+              response.add(piece);
+              await response.flush();
+            } catch (_) {
+              downstreamBroken = true;
+              rethrow;
+            }
+            pos += piece.length;
+            expected -= piece.length;
+            progressed = true;
+            failures = 0;
+            if (expected == 0) break;
+          }
+          if (downstreamBroken) return;
+          if (expected > 0) {
+            throw const HttpException('short fallback stream');
+          }
+          upstream = null;
+        } catch (error) {
+          if (downstreamBroken) {
+            try {
+              await response.close();
+            } catch (_) {}
+            return;
+          }
+          await _drainQuietly(upstream);
+          upstream = null;
+          failures = progressed ? 1 : failures + 1;
+          if (failures >= _maxAttempts) break;
+          await Future<void>.delayed(Duration(milliseconds: 120 * failures));
+        }
+      }
+      await response.close();
+    } catch (_) {
+      try {
+        await response.close();
+      } catch (_) {}
+    }
   }
 
   Future<void> _drainQuietly(HttpClientResponse? response) async {
@@ -549,12 +645,56 @@ class CdnAccelerator {
   }
 }
 
-final class _RelayJob {
-  bool cancelled = false;
-}
+/// 一个分片在内存中的有序缓冲：上游连接一边追加字节，下游按顺序取走
+/// 并写回；两边通过 [waitForChange] 唤醒，无需等待整片下完。
+final class _ChunkJob {
+  _ChunkJob({required this.start, required this.end}) : pos = start;
 
-final class _CancelledException implements Exception {
-  const _CancelledException();
+  final int start;
+
+  /// 含端点的绝对结束偏移。
+  final int end;
+
+  /// 下一个要从上游接收的绝对偏移。
+  int pos;
+
+  final Queue<List<int>> _pieces = Queue<List<int>>();
+  int _buffered = 0;
+  bool done = false;
+  bool cancelled = false;
+  Completer<void>? _wake;
+
+  void push(List<int> data) {
+    if (data.isEmpty || cancelled) return;
+    _pieces.add(data);
+    _buffered += data.length;
+    _signal();
+  }
+
+  List<int>? take() {
+    if (_pieces.isEmpty) return null;
+    final piece = _pieces.removeFirst();
+    _buffered -= piece.length;
+    return piece;
+  }
+
+  void finish() {
+    done = true;
+    _signal();
+  }
+
+  void wake() => _signal();
+
+  Future<void> waitForChange() {
+    if (_buffered > 0 || done || cancelled) return Future<void>.value();
+    return (_wake ??= Completer<void>()).future;
+  }
+
+  void _signal() {
+    final wake = _wake;
+    _wake = null;
+    if (wake != null && !wake.isCompleted) wake.complete();
+  }
 }
 
 final class _ContentRange {

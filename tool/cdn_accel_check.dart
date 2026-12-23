@@ -181,6 +181,70 @@ Future<void> main() async {
     }
   });
 
+  // 8. 上游每次只返回比请求更短的区间：从断点续拉，不能跳字节
+  await check('upstream-short-ranges-resume', () async {
+    final server = MockCdn(data)..maxResponseBytes = 100000;
+    await server.start();
+    final acc = CdnAccelerator(connections: 4, chunkSize: 1024 * 1024);
+    try {
+      await acc.start();
+      final result = await fetch(acc.rewrite(server.url))
+          .timeout(const Duration(seconds: 30));
+      expect(result.status == 206, 'status ${result.status}');
+      expect(sameBytes(result.body, data), 'body mismatch ${result.body.length}');
+      expect(server.requests > 10, 'requests ${server.requests}');
+    } finally {
+      await acc.stop();
+      await server.stop();
+    }
+  });
+
+  // 9. 某一片连续三次失败：退回单连接从断点续拉，整段仍完整
+  await check('chunk-failure-falls-back-to-single-stream', () async {
+    final server = MockCdn(data)..alwaysFail.add('bytes=2097152-3145727');
+    await server.start();
+    final acc = CdnAccelerator(connections: 4, chunkSize: 1024 * 1024);
+    try {
+      await acc.start();
+      final result = await fetch(acc.rewrite(server.url))
+          .timeout(const Duration(seconds: 30));
+      expect(result.status == 206, 'status ${result.status}');
+      expect(sameBytes(result.body, data), 'body mismatch ${result.body.length}');
+      expect(
+        server.attempts['bytes=2097152-3145727'] == 3,
+        'attempts ${server.attempts['bytes=2097152-3145727']}',
+      );
+      expect(server.requests >= 6, 'requests ${server.requests}');
+    } finally {
+      await acc.stop();
+      await server.stop();
+    }
+  });
+
+  // 10. 上游慢且并发共享带宽：下游收到的数据应是连续的，不能出现长空窗
+  await check('slow-upstream-stays-continuous', () async {
+    final small = Uint8List.sublistView(data, 0, 1800000);
+    final server = MockCdn(small)
+      ..blockBytes = 16 * 1024
+      ..blockDelay = const Duration(milliseconds: 100);
+    await server.start();
+    final acc = CdnAccelerator(connections: 4, chunkSize: 256 * 1024);
+    try {
+      await acc.start();
+      final sw = Stopwatch()..start();
+      final result = await fetchWithGaps(acc.rewrite(server.url))
+          .timeout(const Duration(seconds: 30));
+      sw.stop();
+      expect(result.status == 206, 'status ${result.status}');
+      expect(sameBytes(result.body, small), 'body mismatch ${result.body.length}');
+      print('  slow: ${sw.elapsedMilliseconds}ms, max gap ${result.maxGapMs}ms');
+      expect(result.maxGapMs < 800, 'max gap ${result.maxGapMs}ms');
+    } finally {
+      await acc.stop();
+      await server.stop();
+    }
+  });
+
   if (failed > 0) {
     print('$failed check(s) failed');
     exitCode = 1;
@@ -220,6 +284,31 @@ Future<({int status, HttpHeaders headers, Uint8List body})> fetch(
   }
 }
 
+/// 读取并记录相邻两次收到数据之间的最大间隔，模拟播放器的读超时视角。
+Future<({int status, Uint8List body, int maxGapMs})> fetchWithGaps(
+  String url,
+) async {
+  final client = HttpClient();
+  try {
+    final request = await client.getUrl(Uri.parse(url));
+    final response = await request.close();
+    final builder = BytesBuilder(copy: false);
+    final sw = Stopwatch()..start();
+    var last = sw.elapsedMilliseconds;
+    var maxGap = 0;
+    await for (final chunk in response) {
+      final now = sw.elapsedMilliseconds;
+      final gap = now - last;
+      if (gap > maxGap) maxGap = gap;
+      last = now;
+      builder.add(chunk);
+    }
+    return (status: response.statusCode, body: builder.takeBytes(), maxGapMs: maxGap);
+  } finally {
+    client.close(force: true);
+  }
+}
+
 /// 模拟 CDN：支持 Range，但单条连接有固定延迟，只有并发才能跑快。
 class MockCdn {
   MockCdn(this.data);
@@ -228,6 +317,12 @@ class MockCdn {
   late HttpServer _server;
   bool ignoreRange = false;
   final Set<String> failFirst = {};
+  final Set<String> alwaysFail = {};
+
+  /// 模拟上游每次最多只返回这么多字节（比请求的区间短）。
+  int? maxResponseBytes;
+  int blockBytes = 32 * 1024;
+  Duration blockDelay = const Duration(milliseconds: 2);
   final Map<String, int> attempts = {};
   int active = 0;
   int maxActive = 0;
@@ -261,16 +356,20 @@ class MockCdn {
         final end = match.group(2)!.isEmpty
             ? data.length - 1
             : int.parse(match.group(2)!);
-        final last = end >= data.length ? data.length - 1 : end;
+        var last = end >= data.length ? data.length - 1 : end;
         if (start > last) {
           response.statusCode = 416;
           await response.close();
           return;
         }
-        if (failFirst.remove(rangeHeader)) {
+        if (failFirst.remove(rangeHeader) || alwaysFail.contains(rangeHeader)) {
           response.statusCode = 500;
           await response.close();
           return;
+        }
+        final cap = maxResponseBytes;
+        if (cap != null && last - start + 1 > cap) {
+          last = start + cap - 1;
         }
         active++;
         if (active > maxActive) maxActive = active;
@@ -300,12 +399,12 @@ class MockCdn {
 
   Future<void> _write(HttpResponse response, int start, int end) async {
     await Future<void>.delayed(const Duration(milliseconds: 60));
-    const block = 32 * 1024;
+    final block = blockBytes;
     for (var offset = start; offset <= end; offset += block) {
       final to = offset + block - 1 > end ? end : offset + block - 1;
       response.add(data.sublist(offset, to + 1));
       await response.flush();
-      await Future<void>.delayed(const Duration(milliseconds: 2));
+      await Future<void>.delayed(blockDelay);
     }
   }
 }
