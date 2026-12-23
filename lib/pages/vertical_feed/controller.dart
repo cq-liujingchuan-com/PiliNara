@@ -140,6 +140,9 @@ class VerticalFeedController extends GetxController {
     engage.onChanged = () {
       if (!_closed) videos.refresh();
     };
+    // 从视频页直接进来时首条不经过 play()，这里先把互动控制器绑到当前这条：
+    // 否则 engage.video 一直是 null，点赞静默失败、投币/收藏提示「视频信息尚未就绪」。
+    engage.bind(currentVideo);
     // 竖屏流固定竖屏 + 沉浸式
     portraitUpMode();
     hideSystemBar();
