@@ -6,7 +6,9 @@ import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
-import 'package:PiliPlus/plugin/pl_player/view/widgets.dart'
+// buildSeekPreviewWidget 定义在 view.dart 的 part 文件 widgets.dart 里，
+// part 文件不能被直接 import，这里引主库并用 show 限定取用。
+import 'package:PiliPlus/plugin/pl_player/view/view.dart'
     show buildSeekPreviewWidget;
 import 'package:PiliPlus/plugin/pl_player/widgets/player_progress_bar.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
