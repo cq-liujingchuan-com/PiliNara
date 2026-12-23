@@ -293,9 +293,10 @@ class _FeedItemPage extends StatelessWidget {
       // 竖屏页铺满全屏：快进位移换算与预览窗都以全屏宽高为基准
       final Size feedSize = MediaQuery.sizeOf(context);
       // 预览窗底边距屏幕底 = 底部安全区 + 底部栏 50（上 4 + 内容 40 + 下 6）
-      // + 进度条高 10（拇指直径）+ 间距 10；与底部栏的尺寸约定保持一致。
+      // + 整个进度条区 36（上 2 + 时间行 20 + 间距 4 + 进度条 10）+ 留白 10。
+      // 要让出时间行和进度条；只按进度条本身的 10 算会压住左侧时间文字。
       final double previewBottom =
-          MediaQuery.paddingOf(context).bottom + 70;
+          MediaQuery.paddingOf(context).bottom + 96;
       // 比横屏预览大：约为屏宽的三分之一高（16:9 时宽约 60% 屏宽），
       // 小屏不低于 112，大屏不超过 168。
       final double previewHeight =
