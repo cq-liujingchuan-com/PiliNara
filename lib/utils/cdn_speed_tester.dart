@@ -9,13 +9,30 @@ import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:dio/dio.dart';
 
-/// 单次测速结果：[mbps] 为到首包后限定字节的下载速度（MB/s，失败为 null），
-/// [label] 为给用户看的展示文本。
+/// 单次测速结果。
+///
+/// [mbps] 是含建连/TTFB 的有效吞吐（MB/s），[label] 是展示文本。
+/// [score] 是自动选路用的综合分：有效吞吐再按中途卡顿扣分，未测完或失败为
+/// null；[ttfbMs] 是首字节延迟，[stallMs] 是分块之间累计停顿，[maxGapMs]
+/// 是最长一次停顿。
 final class CdnSpeedResult {
-  const CdnSpeedResult(this.mbps, this.label);
+  const CdnSpeedResult(
+    this.mbps,
+    this.label, {
+    this.score,
+    this.ttfbMs,
+    this.stallMs = 0,
+    this.maxGapMs = 0,
+    this.completed = false,
+  });
 
   final double? mbps;
   final String label;
+  final double? score;
+  final int? ttfbMs;
+  final int stallMs;
+  final int maxGapMs;
+  final bool completed;
 
   static const CdnSpeedResult fail = CdnSpeedResult(null, '测速失败');
 }
@@ -38,6 +55,7 @@ class CdnSpeedTester {
   final Duration timeout;
   Dio? _dio;
   final List<CancelToken> _tokens = [];
+  static const int _stallGapUs = 250 * 1000;
 
   Dio get dio => _dio ??= Dio(
     BaseOptions(
@@ -68,33 +86,40 @@ class CdnSpeedTester {
     return sample = item;
   }
 
-  /// 从首包到达开始计时（剔除建连与首字节耗时），下载 [maxBytes] 或
-  /// [maxDuration] 即出结果。用流式读取，读够即断开，不把整个响应放进内存。
+  /// 下载 [maxBytes] 或持续 [maxDuration] 即完成一轮；只有完整采样完的结果
+  /// 才参与自动选路，避免「首包很快、随后卡住」的节点靠超时残片获胜。
+  /// 吞吐从发起请求时计时（含建连/TTFB）；相邻分块间隔超过 250ms 记为停顿，
+  /// 综合分按停顿占比额外扣分。用流式读取，读够即断开，不缓存整段响应。
   Future<CdnSpeedResult> _run(String url) async {
     final token = CancelToken();
     _tokens.add(token);
     int received = 0;
     int? dataStart;
+    int? lastChunkAt;
+    var maxGapUs = 0;
+    var stallUs = 0;
     var result = CdnSpeedResult.fail;
     final requestStart = DateTime.now().microsecondsSinceEpoch;
     String format(int bytes, int duration) =>
         '${(bytes / duration).toStringAsPrecision(3)}MB/s';
-    // 首包后无增量（如单包完成）时退回全程计时
-    CdnSpeedResult? snapshot() {
+    CdnSpeedResult? snapshot({required bool completed}) {
       final now = DateTime.now().microsecondsSinceEpoch;
-      if (received > 0 && dataStart != null && now > dataStart!) {
-        return CdnSpeedResult(
-          received / (now - dataStart!),
-          format(received, now - dataStart!),
-        );
-      }
-      if (received > 0 && now > requestStart) {
-        return CdnSpeedResult(
-          received / (now - requestStart),
-          format(received, now - requestStart),
-        );
-      }
-      return null;
+      final elapsed = now - requestStart;
+      if (received <= 0 || dataStart == null || elapsed <= 0) return null;
+      final speed = received / elapsed;
+      // 停顿已经包含在 elapsed 里，这里再按停顿占比扣一次分：同样吞吐下，
+      // 中途冻住 1 秒的节点排在持续平稳供流的节点之后。
+      final score = completed ? speed / (1 + stallUs / elapsed) : null;
+      final text = format(received, elapsed);
+      return CdnSpeedResult(
+        speed,
+        completed ? text : '$text（未测完）',
+        score: score,
+        ttfbMs: (dataStart! - requestStart) ~/ 1000,
+        stallMs: stallUs ~/ 1000,
+        maxGapMs: maxGapUs ~/ 1000,
+        completed: completed,
+      );
     }
 
     StreamSubscription<Uint8List>? sub;
@@ -120,6 +145,12 @@ class CdnSpeedTester {
       if (body == null) {
         return CdnSpeedResult.fail;
       }
+      final contentLength = int.tryParse(
+        response.headers.value(Headers.contentLengthHeader) ?? '',
+      );
+      final expectedBytes = contentLength == null
+          ? null
+          : (contentLength < maxBytes ? contentLength : maxBytes);
       final completer = Completer<CdnSpeedResult>();
       var headChecked = false;
       void finish(CdnSpeedResult? value) {
@@ -133,7 +164,7 @@ class CdnSpeedTester {
       }
 
       timer = Timer(maxDuration, () {
-        finish(snapshot() ?? const CdnSpeedResult(null, '测速超时'));
+        finish(snapshot(completed: false) ?? const CdnSpeedResult(null, '测速超时'));
       });
       sub = body.stream.listen(
         (chunk) {
@@ -152,15 +183,21 @@ class CdnSpeedTester {
           }
           final now = DateTime.now().microsecondsSinceEpoch;
           dataStart ??= now;
+          if (lastChunkAt != null) {
+            final gap = now - lastChunkAt!;
+            if (gap > maxGapUs) maxGapUs = gap;
+            if (gap > _stallGapUs) stallUs += gap;
+          }
+          lastChunkAt = now;
           received += chunk.length;
           if (received >= maxBytes ||
               now - dataStart! >= maxDuration.inMicroseconds) {
-            finish(snapshot());
+            finish(snapshot(completed: true));
           }
         },
         onError: (Object error) {
           finish(
-            snapshot() ??
+            snapshot(completed: false) ??
                 CdnSpeedResult(
                   null,
                   error is DioException
@@ -169,13 +206,18 @@ class CdnSpeedTester {
                 ),
           );
         },
-        onDone: () => finish(snapshot()),
+        // 已知总长度却提前断开：按未测完处理，不能把截断响应当成高速节点。
+        onDone: () => finish(
+          snapshot(
+            completed: expectedBytes == null || received >= expectedBytes,
+          ),
+        ),
         cancelOnError: true,
       );
       result = await completer.future;
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) {
-        result = snapshot() ?? const CdnSpeedResult(null, '测速超时');
+        result = snapshot(completed: false) ?? const CdnSpeedResult(null, '测速超时');
       } else {
         result = CdnSpeedResult(null, _describeError(e));
       }
@@ -194,8 +236,11 @@ class CdnSpeedTester {
   /// 展示文本（对话框里每行显示）
   Future<String> measure(String url) async => (await _run(url)).label;
 
-  /// 只要数值（MB/s），自动切换时用来比大小
+  /// 只取含首字节延迟的有效吞吐（MB/s）；自动选路请用 [measureResult] 的 score。
   Future<double?> measureMbps(String url) async => (await _run(url)).mbps;
+
+  /// 完整测速结果：自动选路按 [CdnSpeedResult.score] 排序。
+  Future<CdnSpeedResult> measureResult(String url) => _run(url);
 
   String _describeError(DioException error) {
     final statusCode = error.response?.statusCode;

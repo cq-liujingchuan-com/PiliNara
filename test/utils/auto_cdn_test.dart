@@ -83,12 +83,30 @@ void main() {
       expect(pick?.speed, 3.5);
     });
 
-    test('当前节点仍然很快且领先不足时不切，避免打断播放', () {
+    test('当前节点不是最快就切到实测最快，不再有够快就不切的迟滞', () {
       final results = [
         (host: ali, speed: 3.0),
         (host: cos, speed: 3.6),
       ];
-      expect(AutoCdn.selectForTesting(results, ali), isNull);
+      expect(AutoCdn.selectForTesting(results, ali)?.host, cos);
+    });
+
+    test('综合分比较：含 TTFB 与停顿扣分后的第一名胜出，当前节点不再受保护', () {
+      final pick = AutoCdn.selectMetricsForTesting([
+        (host: ali, speed: 4.0, score: 2.1),
+        (host: cos, speed: 5.0, score: 4.2),
+        (host: hw, speed: 6.0, score: 3.3),
+      ], ali);
+      expect(pick?.host, cos);
+      expect(pick?.speed, 5.0);
+    });
+
+    test('未测完的节点 score 为空不参与，即使它的残片吞吐看起来很高', () {
+      final pick = AutoCdn.selectMetricsForTesting([
+        (host: ali, speed: 9.0, score: null),
+        (host: cos, speed: 1.2, score: 1.0),
+      ], ali);
+      expect(pick?.host, cos);
     });
 
     test('别的节点明显更快时切到最快的那个', () {

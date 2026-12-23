@@ -1417,26 +1417,50 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     return CdnAccelerator.instance.rewrite(url, split: split);
   }
 
-  /// 重开当前媒体；[host] 非空时先把当前网络源里的视频/音频地址改写到该 CDN，
-  /// 用于自动 CDN 切换后真正用新节点重新拉流，而不是重开旧地址。
-  Future<void>? refreshPlayer({String? host}) {
+  /// 重开当前媒体。
+  ///
+  /// [host] 非空（自动 CDN 选中了新节点）或 [reapplyCdn] 为 true（用户刚改
+  /// CDN 设置）时，按服务端原始候选地址和当前生效设置重新取视频/音频地址，
+  /// 从当前进度立即续播；只有拿不到原始候选地址时才退化为替换 host。
+  Future<void>? refreshPlayer({String? host, bool reapplyCdn = false}) {
     if (dataSource is FileSource || isLive) {
       return null;
     }
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
-      if (host != null && host.isNotEmpty && dataSource is NetworkSource) {
-        final source = dataSource;
-        final video = VideoUtils.switchCdnHost(source.videoSource, host);
-        final audio = VideoUtils.switchCdnHost(source.audioSource, host);
-        if (video == source.videoSource && audio == source.audioSource) {
-          return null;
+      if (dataSource is NetworkSource) {
+        final source = dataSource as NetworkSource;
+        final wantSwitch = reapplyCdn || (host != null && host.isNotEmpty);
+        if (wantSwitch) {
+          String? video = source.videoSource;
+          var audio = source.audioSource;
+          final videoUrls = source.videoUrls;
+          if (videoUrls != null && videoUrls.isNotEmpty) {
+            // 用原始列表按当前设置重新选路：手动切基础/备用/内置节点，或
+            // 自动测速选中新 host，都走同一套 getCdnUrl，音频也同步换源。
+            video = VideoUtils.getCdnUrl(videoUrls);
+            final audioUrls = source.audioUrls;
+            if (audioUrls != null && audioUrls.isNotEmpty) {
+              audio = VideoUtils.getCdnUrl(audioUrls, isAudio: true);
+            }
+          } else if (host != null && host.isNotEmpty) {
+            video = VideoUtils.switchCdnHost(source.videoSource, host);
+            audio = VideoUtils.switchCdnHost(source.audioSource, host);
+          }
+          if (video == source.videoSource && audio == source.audioSource) {
+            return null;
+          }
+          final next = NetworkSource(
+            videoSource: video!,
+            audioSource: audio,
+            videoUrls: videoUrls,
+            audioUrls: source.audioUrls,
+          );
+          dataSource = next;
+          return ctr.open(
+            _buildMedia(next, start: ctr.state.position),
+            play: true,
+          );
         }
-        final next = NetworkSource(videoSource: video!, audioSource: audio);
-        dataSource = next;
-        return ctr.open(
-          _buildMedia(next, start: ctr.state.position),
-          play: true,
-        );
       }
       var media = ctr.current.last;
       if (!isLive) {
@@ -1612,11 +1636,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             owner: this,
             currentHost: _sourceHost,
             reload: (host, force) {
-              // 卡顿/换网时缓冲已恢复就不重拉，避免打断正常播放；
-              // 已确认打不开（force）则无论状态如何都立刻换节点重拉。
-              if (force || isBuffering.value) {
-                unawaited(refreshPlayer(host: host));
-              }
+              // 选中即生效：测速结束时即使已经恢复播放也按新节点重载，
+              // 否则旧连接会继续跑，设置里的「当前节点」与真实流量不一致。
+              unawaited(refreshPlayer(host: host));
             },
           );
         }

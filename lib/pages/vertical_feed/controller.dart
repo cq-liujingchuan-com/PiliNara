@@ -118,6 +118,9 @@ class VerticalFeedController extends GetxController {
   /// 进来后是否滑到过别的视频；滑过就得把播放器换回视频页自己那条
   bool _switchedAway = false;
 
+  /// 从视频页进来且第一次滑到别的视频时通知下层：退出时别恢复旧源。
+  VoidCallback? _onSwitchedAway;
+
   /// 播完自动切下一个：completed 只开一次门，回到非 completed（自动下一条/
   /// 重播/手动续播）再重新上膛，防止旧视频残留的 completed 误触发
   bool _autoNextArmed = false;
@@ -193,10 +196,33 @@ class VerticalFeedController extends GetxController {
       // 播放器本来属于常规视频页：正常退出时什么都不动，
       // 不暂停、不 dispose，进度和播放状态原样留在播放器里。
       if (_switchedAway) {
-        // 下滑看过别的视频，把播放器换回视频页自己那条
+        // 下滑看过别的视频：退出后要停在当前这条，而不是把下层视频页
+        // 原来那条恢复出来。记下当前视频与进度，等竖屏路由完全退场后，
+        // 用当前视频替换下层视频页（沿用同一播放器单例）。
+        final current = currentVideo;
+        final cid = current?.cid ?? plPlayerController.cid;
+        final bvid = current?.bvid;
+        final aid = current?.aid;
+        final progress = plPlayerController.positionInMilliseconds;
         unawaited(plPlayerController.pause());
-        final prev = _prevOnNeedsPlayerInit;
-        if (prev != null) unawaited(prev());
+        if (cid != null && cid > 0 && (bvid != null || aid != null)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            PageUtils.toVideoPage(
+              aid: aid,
+              bvid: bvid,
+              cid: cid,
+              cover: current?.cover,
+              title: current?.title,
+              progress: progress > 0 ? progress : null,
+              isVertical: current?.isVertical ?? false,
+              off: true,
+            );
+          });
+        } else {
+          // 极端情况拿不到当前条目标识：退回原有行为，至少不把播放器晾着。
+          final prev = _prevOnNeedsPlayerInit;
+          if (prev != null) unawaited(prev());
+        }
       }
       _restoreSystemUi();
       // 构造时 getInstance() 加过一次引用，这里必须还回去：
@@ -236,6 +262,10 @@ class VerticalFeedController extends GetxController {
     if (seed == null) return;
     videos.add(seed);
     _fromPlayer = args is Map && args['fromPlayer'] == true;
+    final onSwitchedAway = args is Map ? args['onSwitchedAway'] : null;
+    if (onSwitchedAway is VoidCallback) {
+      _onSwitchedAway = onSwitchedAway;
+    }
   }
 
   Future<void> _onPlayerNeedsInit() async {
@@ -341,7 +371,10 @@ class VerticalFeedController extends GetxController {
       // 首条就是常规视频页正在播的那条，播放器不用重新初始化
       return;
     }
-    if (_fromPlayer && !keepFromPlayer) _switchedAway = true;
+    if (_fromPlayer && !keepFromPlayer && !_switchedAway) {
+      _switchedAway = true;
+      _onSwitchedAway?.call();
+    }
     final bvid = video.bvid;
     if (bvid == null) return;
     // cid 未知时下面本来就要拉详情补头像/评论数，别再多打一次重复的详情请求
@@ -473,12 +506,14 @@ class VerticalFeedController extends GetxController {
     }
     final audioList = dash!.audio;
     String? audioUrl;
+    List<String>? audioUrls;
     if (audioList != null && audioList.isNotEmpty) {
       final audio = VideoUtils.findTargetAudio(
         audioList,
         plPlayerController.cacheAudioQa,
       );
-      audioUrl = VideoUtils.getCdnUrl(audio.playUrls, isAudio: true);
+      audioUrls = List<String>.of(audio.playUrls);
+      audioUrl = VideoUtils.getCdnUrl(audioUrls, isAudio: true);
     }
     if (token != _playToken || _closed) return;
     video.isVertical = (target.height ?? 0) > (target.width ?? 0);
@@ -494,6 +529,8 @@ class VerticalFeedController extends GetxController {
       NetworkSource(
         videoSource: VideoUtils.getCdnUrl(target.playUrls),
         audioSource: audioUrl,
+        videoUrls: List<String>.of(target.playUrls),
+        audioUrls: audioUrls,
       ),
       autoplay: true,
       duration: data.timeLength == null

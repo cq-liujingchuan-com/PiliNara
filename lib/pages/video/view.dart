@@ -965,6 +965,13 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     // 放在 isCloseAll 早返回之前：认领只是改一个字段，任何路径都不该跳过
     videoDetailController.pageOwner = this;
 
+    if (videoDetailController.skipResumeFromVertical) {
+      // 竖屏里已经刷到别的视频：本页马上会被当前视频的新页面替换，
+      // 绝不能先恢复旧源，否则旧视频会闪回甚至和新页面抢播放器。
+      videoDetailController.skipResumeFromVertical = false;
+      return;
+    }
+
     if (videoDetailController.plPlayerController.isCloseAll) {
       return;
     }

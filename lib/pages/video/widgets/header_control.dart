@@ -765,6 +765,7 @@ class HeaderControlState extends State<HeaderControl>
                         await applyCdnSelectResult(
                           result,
                           toastSuffix: '，正在重载视频',
+                          applyNow: false,
                         );
                         videoDetailCtr.queryVideoUrl(fromReset: true);
                       }

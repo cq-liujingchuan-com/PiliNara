@@ -132,6 +132,10 @@ class VideoDetailController extends GetxController
   // 是否正在进入应用内小窗
   bool isEnteringPip = false;
 
+  // 竖屏流里已滑到别的视频：退出时由竖屏页把本页替换成当前视频，
+  // 本页不能再把旧视频恢复出来抢占播放器。
+  bool skipResumeFromVertical = false;
+
   // 三点菜单「应用内画中画」的触发入口，由视频页 State 绑定：
   // 小窗流程依赖页面的路由生命周期（pop 收起），controller 自身无法发起
   VoidCallback? onRequestInAppPip;
@@ -178,6 +182,9 @@ class VideoDetailController extends GetxController
   late VideoItem firstVideo;
   String? videoUrl;
   String? audioUrl;
+  /// 当前点播源的服务端原始候选地址；手动/自动换 CDN 时据此重新取址。
+  List<String>? _videoPlayUrls;
+  List<String>? _audioPlayUrls;
   Duration? defaultST;
   PlaybackResume _playbackResume = PlaybackResume();
   Future<LoadingState<PlayInfoData>>? _playInfoFuture;
@@ -991,7 +998,8 @@ class VideoDetailController extends GetxController
       ..buffered.value = 0;
 
     firstVideo = findVideoByQa(currentVideoQa.code, setCodecs: true);
-    videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
+    _videoPlayUrls = List<String>.of(firstVideo.playUrls);
+    videoUrl = VideoUtils.getCdnUrl(_videoPlayUrls!);
 
     /// 根据currentAudioQa 重新设置audioUrl
     if (currentAudioQa != null) {
@@ -999,7 +1007,8 @@ class VideoDetailController extends GetxController
         (i) => i.id == currentAudioQa!.code,
         orElse: () => data.dash!.audio!.first,
       );
-      audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
+      _audioPlayUrls = List<String>.of(firstAudio.playUrls);
+      audioUrl = VideoUtils.getCdnUrl(_audioPlayUrls!, isAudio: true);
     }
 
     playerInit();
@@ -1054,6 +1063,8 @@ class VideoDetailController extends GetxController
           : NetworkSource(
               videoSource: videoUrl!,
               audioSource: audioUrl,
+              videoUrls: _videoPlayUrls,
+              audioUrls: _audioPlayUrls,
             ),
       seekTo: seek,
       playbackResume: _playbackResume,
@@ -1315,11 +1326,14 @@ class VideoDetailController extends GetxController
               sb.write('%${video.length}%$video,length=${i.length! / 1000};');
             }
             videoUrl = sb.toString();
+            _videoPlayUrls = null;
           } else {
-            videoUrl = VideoUtils.getCdnUrl(durl.single.playUrls);
+            _videoPlayUrls = List<String>.of(durl.single.playUrls);
+            videoUrl = VideoUtils.getCdnUrl(_videoPlayUrls!);
           }
 
           audioUrl = '';
+          _audioPlayUrls = null;
 
           // 实际为FLV/MP4格式，但已被淘汰，这里仅做兜底处理
           final videoQuality = VideoQuality.fromFormat(
@@ -1384,7 +1398,8 @@ class VideoDetailController extends GetxController
       currentDecodeFormats = targetDecode;
       currentVideoQa.value = VideoQuality.fromCode(targetQuality);
       _setVideoHeight();
-      videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
+      _videoPlayUrls = List<String>.of(firstVideo.playUrls);
+      videoUrl = VideoUtils.getCdnUrl(_videoPlayUrls!);
 
       AudioItem? firstAudio;
       final audioList = dash.audio;
@@ -1393,10 +1408,12 @@ class VideoDetailController extends GetxController
           audioList,
           plPlayerController.cacheAudioQa,
         );
-        audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
+        _audioPlayUrls = List<String>.of(firstAudio.playUrls);
+        audioUrl = VideoUtils.getCdnUrl(_audioPlayUrls!, isAudio: true);
         currentAudioQa = AudioQuality.fromCode(firstAudio.id);
       } else {
         audioUrl = '';
+        _audioPlayUrls = null;
       }
       if (reinitializePlayer) {
         await initPlayerIfNeeded(autoFullScreenFlag);

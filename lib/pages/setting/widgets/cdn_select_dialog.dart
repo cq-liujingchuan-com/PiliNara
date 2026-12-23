@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/pages/setting/widgets/cdn_node_dialog.dart';
+import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/utils/auto_cdn.dart';
 import 'package:PiliPlus/utils/cdn_node_store.dart';
 import 'package:PiliPlus/utils/cdn_speed_tester.dart';
 import 'package:PiliPlus/utils/storage.dart';
@@ -40,10 +44,12 @@ final class CdnAutoResult extends CdnSelectResult {
   final bool enabled;
 }
 
-/// 保存 CDN 选择的唯一入口：写存储、同步运行时静态变量、toast
+/// 保存 CDN 选择的唯一入口：写存储、同步运行时静态变量、toast，并让正在
+/// 播放的媒体立刻按新节点重新取址续播（[applyNow] 为 false 时由调用方自行重载）。
 Future<void> applyCdnSelectResult(
   CdnSelectResult result, {
   String toastSuffix = '',
+  bool applyNow = true,
 }) async {
   switch (result) {
     case CdnBuiltinResult(:final service):
@@ -79,6 +85,12 @@ Future<void> applyCdnSelectResult(
       SmartDialog.showToast(
         enabled ? '已开启自动 CDN$toastSuffix' : '已关闭自动 CDN$toastSuffix',
       );
+  }
+  if (result is CdnAutoResult && result.enabled) {
+    // 打开自动后马上实测一轮并立即切到胜者，不等启动延迟或卡顿。
+    AutoCdn.refreshNow();
+  } else if (applyNow) {
+    unawaited(PlPlayerController.instance?.refreshPlayer(reapplyCdn: true));
   }
 }
 

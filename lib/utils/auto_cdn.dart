@@ -67,10 +67,8 @@ abstract final class AutoCdn {
   static const int stallConcurrency = 6;
 
   /// 速度阈值与切换迟滞（MB/s）
-  static const double minUsefulSpeed = 0.5;
-  static const double fastEnough = 2;
-  static const double switchRatio = 1.3;
-  static const double strongSwitchRatio = 1.5;
+  // 选路不再设「当前够快就不切」的迟滞：每轮按综合分直接选第一。
+  // 测速本身已包含 TTFB 与停顿扣分，平稳的节点会自然胜出。
 
   static Timer? _startupTimer;
   static Timer? _stallTimer;
@@ -93,7 +91,8 @@ abstract final class AutoCdn {
   /// 当前节点打不开或卡死也会测速换到可用节点；定向模式只测官方镜像。
   static bool get enabled => true;
 
-  /// 应用启动时调用：开启自动 CDN 则延迟后台测速一次（静默、不打断播放）。
+  /// 应用启动时调用：开启自动 CDN 则延迟后台测速一次；若已有播放，选中的
+  /// 更快节点会立即重载当前视频。
   static void onAppStart() {
     _listenNetwork();
     if (!Pref.autoCDN) {
@@ -106,11 +105,25 @@ abstract final class AutoCdn {
         _runTest(
           trigger: _Trigger.startup,
           notify: false,
-          reload: false,
+          reload: true,
           currentHost: _activeHost,
         ),
       );
     });
+  }
+
+  /// 用户刚打开「自动 CDN」时立刻测一轮，不等启动定时器或下次卡顿。
+  static void refreshNow({bool notify = true}) {
+    _lastAttempt = null;
+    unawaited(
+      _runTest(
+        trigger: _Trigger.manual,
+        notify: notify,
+        reload: true,
+        currentHost: _activeHost,
+        force: true,
+      ),
+    );
   }
 
   /// 网络切换（WiFi/移动数据/切卡）后重新测速：旧网络选出的最快节点在
@@ -286,6 +299,7 @@ abstract final class AutoCdn {
       _Trigger.openFailed => true,
       _Trigger.startup => true,
       _Trigger.network => true,
+      _Trigger.manual => true,
     };
   }
 
@@ -347,7 +361,11 @@ abstract final class AutoCdn {
         host,
         forceSwitch: trigger == _Trigger.openFailed,
       );
-      if (pick == null || pick.host == host) {
+      if (pick == null) {
+        return;
+      }
+      // 当前播放源恰好就是胜者、且设置里已经是它：没有变化，不必重载。
+      if (pick.host == host && pick.host == VideoUtils.autoCdnHost) {
         return;
       }
       await _apply(
@@ -358,6 +376,7 @@ abstract final class AutoCdn {
         reason: switch (trigger) {
           _Trigger.openFailed => '当前 CDN 不可用',
           _Trigger.stall => '网络卡顿',
+          _Trigger.manual => '已重新测速',
           _ => '',
         },
       );
@@ -435,9 +454,17 @@ abstract final class AutoCdn {
           return;
         }
         final candidate = candidates[index];
-        final speed = await tester.measureMbps(candidate.url);
+        final result = await tester.measureResult(candidate.url);
         results.add(
-          _NodeResult(candidate.host, candidate.label, speed),
+          _NodeResult(
+            candidate.host,
+            candidate.label,
+            result.mbps,
+            result.score,
+            ttfbMs: result.ttfbMs,
+            stallMs: result.stallMs,
+            maxGapMs: result.maxGapMs,
+          ),
         );
       }
     }
@@ -458,7 +485,12 @@ abstract final class AutoCdn {
     final pick = _select(
       [
         for (final result in results)
-          _NodeResult(result.host, result.host, result.speed),
+          _NodeResult(
+            result.host,
+            result.host,
+            result.speed,
+            result.speed,
+          ),
       ],
       currentHost,
       forceSwitch: forceSwitch,
@@ -469,7 +501,34 @@ abstract final class AutoCdn {
     return (host: pick.host, speed: pick.speed!);
   }
 
-  /// 从测速结果里挑出要用的节点。
+  /// 测试注入：直接比较综合分（含 TTFB 与停顿扣分后的排名分）。
+  @visibleForTesting
+  static ({String host, double speed})? selectMetricsForTesting(
+    List<({String host, double? speed, double? score})> results,
+    String? currentHost, {
+    bool forceSwitch = false,
+  }) {
+    final pick = _select(
+      [
+        for (final result in results)
+          _NodeResult(
+            result.host,
+            result.host,
+            result.speed,
+            result.score,
+          ),
+      ],
+      currentHost,
+      forceSwitch: forceSwitch,
+    );
+    return pick == null
+        ? null
+        : (host: pick.host, speed: pick.speed ?? pick.score!);
+  }
+
+  /// 从测速结果里挑出综合分最高的可用节点：有效吞吐越高、启动越快、
+  /// 中途停顿越少越优先。没有「当前够快就不切」的迟滞，当前节点只有真的
+  /// 排在第一名才保留；超时残片、失败与非正分一律不参与。
   ///
   /// [forceSwitch] 用于「当前节点打不开」：即使测速时它还能勉强下载，也强制
   /// 排除它，改选其余可用节点里最快的那个。
@@ -479,45 +538,19 @@ abstract final class AutoCdn {
     bool forceSwitch = false,
   }) {
     final valid = results.where((result) {
-      final speed = result.speed;
-      if (speed == null || !speed.isFinite || speed <= 0) {
+      final score = result.score;
+      if (score == null || !score.isFinite || score <= 0) {
         return false;
       }
       if (forceSwitch && result.host == currentHost) {
         return false;
       }
       return true;
-    }).toList()..sort((a, b) => b.speed!.compareTo(a.speed!));
+    }).toList()..sort((a, b) => b.score!.compareTo(a.score!));
     if (valid.isEmpty) {
       return null;
     }
-    final best = valid.first;
-    if (forceSwitch || currentHost == null || currentHost.isEmpty) {
-      return best;
-    }
-    if (best.host == currentHost) {
-      return null;
-    }
-    final current = valid.where((r) => r.host == currentHost).firstOrNull;
-    if (current == null) {
-      // 当前节点测速失败/不可用，直接换到可用的最快节点
-      return best;
-    }
-    final currentSpeed = current.speed!;
-    final bestSpeed = best.speed!;
-    // 当前节点仍然很快时要求更大的提升才切，避免来回切换打断播放
-    if (currentSpeed >= fastEnough &&
-        bestSpeed < currentSpeed * strongSwitchRatio) {
-      return null;
-    }
-    if (currentSpeed >= minUsefulSpeed &&
-        bestSpeed < currentSpeed * switchRatio) {
-      return null;
-    }
-    if (bestSpeed < minUsefulSpeed) {
-      return null;
-    }
-    return best;
+    return valid.first;
   }
 
   static Future<void> _apply(
@@ -537,18 +570,18 @@ abstract final class AutoCdn {
       final prefix = reason.isEmpty ? '已自动切换' : reason;
       SmartDialog.showToast(
         '$prefix，已切换到 $label'
-        '（${pick.speed!.toStringAsPrecision(3)}MB/s）',
+        '（${(pick.speed ?? pick.score!).toStringAsPrecision(3)}MB/s）',
       );
     }
     if (reload) {
-      // force=true 表示当前节点已确认打不开，无论是否还在缓冲都立刻重拉；
-      // 卡顿/换网场景由播放器判断仍处于缓冲才重拉，已恢复播放则不打断。
+      // 选中即生效：启动、换网、卡顿恢复后或用户手动重测，只要结果变了
+      // 都让播放器按新节点重新取址续播，不等下一次卡顿。
       _reload?.call(host, forceReload);
     }
   }
 }
 
-enum _Trigger { startup, network, stall, openFailed }
+enum _Trigger { startup, network, stall, openFailed, manual }
 
 final class _Candidate {
   const _Candidate(this.host, this.url, this.label);
@@ -559,9 +592,23 @@ final class _Candidate {
 }
 
 final class _NodeResult {
-  const _NodeResult(this.host, this.label, this.speed);
+  const _NodeResult(
+    this.host,
+    this.label,
+    this.speed,
+    this.score, {
+    this.ttfbMs,
+    this.stallMs = 0,
+    this.maxGapMs = 0,
+  });
 
   final String host;
   final String label;
+  /// 含建连/TTFB 的有效吞吐（MB/s），用于提示。
   final double? speed;
+  /// 自动选路排名分；只有完整测完且为正的节点可参与。
+  final double? score;
+  final int? ttfbMs;
+  final int stallMs;
+  final int maxGapMs;
 }

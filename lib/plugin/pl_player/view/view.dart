@@ -1110,6 +1110,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         'seed': seed,
         'fromPlayer': true,
         'resume': plPlayerController.playerStatus.isPlaying,
+        // 一旦在竖屏里滑到别的视频，通知下层视频页退出时不要再恢复旧源。
+        'onSwitchedAway': () {
+          videoDetailController.skipResumeFromVertical = true;
+        },
       },
     );
   }
