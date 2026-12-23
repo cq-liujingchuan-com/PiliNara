@@ -19,7 +19,9 @@ import 'dart:io';
 /// 仅依赖 dart:io，便于脱离 Flutter 单独验证。
 class CdnAccelerator {
   CdnAccelerator({
-    this.connections = 4,
+    // 实测（64MiB 持续拉流）：4 路约 7MiB/s，8 路约 7.8MiB/s，16 路反而
+    // 回落到 6.9MiB/s；分片 2MiB 也比 1MiB 慢。8 路 × 1MiB 是稳定甜点。
+    this.connections = 8,
     this.chunkSize = 1024 * 1024,
     this.userAgent = _defaultUserAgent,
     this.referer = _defaultReferer,
@@ -50,7 +52,7 @@ class CdnAccelerator {
   HttpServer? _server;
   Future<bool>? _starting;
   HttpClient? _client;
-  final Map<String, String> _targets = <String, String>{};
+  final Map<String, _ProxyTarget> _targets = <String, _ProxyTarget>{};
   int _seq = 0;
 
   bool get isRunning => _server != null;
@@ -93,7 +95,10 @@ class CdnAccelerator {
   }
 
   /// 把一个上游媒体地址换成本地代理地址；未启动或地址不合法时原样返回。
-  String rewrite(String url) {
+  ///
+  /// [split] 为 false 时只做单连接透传（音频码率低，拆分没有收益还多占
+  /// 连接）；视频保持多连接分片。
+  String rewrite(String url, {bool split = true}) {
     final server = _server;
     if (server == null) return url;
     final uri = Uri.tryParse(url);
@@ -101,7 +106,7 @@ class CdnAccelerator {
       return url;
     }
     final token = '${++_seq}';
-    _targets[token] = url;
+    _targets[token] = _ProxyTarget(url, split: split);
     while (_targets.length > _maxTargets) {
       _targets.remove(_targets.keys.first);
     }
@@ -112,19 +117,20 @@ class CdnAccelerator {
     ..autoUncompress = false
     ..idleTimeout = const Duration(seconds: 30)
     ..connectionTimeout = const Duration(seconds: 10)
-    ..maxConnectionsPerHost = 16;
+    ..maxConnectionsPerHost = connections + 8;
 
   Future<void> _handle(HttpRequest request) async {
     final response = request.response;
     try {
       final path = request.uri.path;
       final token = path.startsWith('/') ? path.substring(1) : path;
-      final url = _targets[token];
-      if (url == null) {
+      final target = _targets[token];
+      if (target == null) {
         response.statusCode = HttpStatus.notFound;
         await response.close();
         return;
       }
+      final url = target.url;
       final rawRange = request.headers.value(HttpHeaders.rangeHeader);
       if (request.method == 'HEAD') {
         await _forwardHead(request, url, rawRange);
@@ -133,6 +139,10 @@ class CdnAccelerator {
       if (request.method != 'GET') {
         response.statusCode = HttpStatus.methodNotAllowed;
         await response.close();
+        return;
+      }
+      if (!target.split) {
+        await _proxySimple(request, url, rawRange);
         return;
       }
       final range = _parseRange(rawRange);
@@ -232,21 +242,32 @@ class CdnAccelerator {
     String? rawRange,
   ) async {
     final response = request.response;
+    // Dart 的 TLS 栈偶尔也会在握手阶段抖动（旧版本这里只有一次机会，失败直接
+    // 502，播放器就报 failed to open）。单连接请求建连失败时退避重试，音频
+    // 这类小流量透传不再因一次握手失败就整段音频中断。
     HttpClientResponse? upstream;
-    try {
-      upstream = await _open(url, request.method, rawRange);
-    } catch (_) {
+    for (var attempt = 0; attempt < _maxAttempts; attempt++) {
+      try {
+        upstream = await _open(url, request.method, rawRange);
+        break;
+      } catch (_) {
+        if (attempt + 1 >= _maxAttempts) break;
+        await Future<void>.delayed(Duration(milliseconds: 120 * (attempt + 1)));
+      }
+    }
+    final up = upstream;
+    if (up == null) {
       response.statusCode = HttpStatus.badGateway;
       try {
         await response.close();
       } catch (_) {}
       return;
     }
-    response.statusCode = upstream.statusCode;
-    _copyResponseHeaders(upstream, response);
+    response.statusCode = up.statusCode;
+    _copyResponseHeaders(up, response);
     response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
     try {
-      await _pipe(upstream, response);
+      await _pipe(up, response);
     } catch (_) {
       try {
         await response.close();
@@ -269,8 +290,8 @@ class CdnAccelerator {
     String? rawRange,
   ) async {
     final response = request.response;
-    final firstEnd = requestedEnd != null &&
-            requestedEnd < start + chunkSize - 1
+    final firstEnd =
+        requestedEnd != null && requestedEnd < start + chunkSize - 1
         ? requestedEnd
         : start + chunkSize - 1;
     HttpClientResponse first;
@@ -487,14 +508,17 @@ class CdnAccelerator {
         await for (final data in upstream.timeout(_idleTimeout)) {
           if (job.cancelled) break;
           if (data.isEmpty) continue;
-          final List<int> piece =
-              data.length > expected ? data.sublist(0, expected) : data;
+          if (expected == 0) continue;
+          final List<int> piece = data.length > expected
+              ? data.sublist(0, expected)
+              : data;
           job.push(piece);
           job.pos += piece.length;
           expected -= piece.length;
           progressed = true;
           failures = 0;
-          if (expected == 0) break;
+          // 读满后继续把响应流读到结束，连接才会回到 HttpClient 池里复用；
+          // 提前 break 会取消订阅并关闭 TLS 连接，下一片又要重新握手。
         }
         if (job.cancelled) return;
         if (expected > 0) {
@@ -556,8 +580,10 @@ class CdnAccelerator {
           }
           await for (final data in upstream.timeout(_idleTimeout)) {
             if (data.isEmpty) continue;
-            final List<int> piece =
-                data.length > expected ? data.sublist(0, expected) : data;
+            if (expected == 0) continue;
+            final List<int> piece = data.length > expected
+                ? data.sublist(0, expected)
+                : data;
             try {
               response.add(piece);
               await response.flush();
@@ -569,7 +595,6 @@ class CdnAccelerator {
             expected -= piece.length;
             progressed = true;
             failures = 0;
-            if (expected == 0) break;
           }
           if (downstreamBroken) return;
           if (expected > 0) {
@@ -705,6 +730,15 @@ final class _ContentRange {
 
   /// null 表示上游返回的是 `*`（总长未知）。
   final int? total;
+}
+
+final class _ProxyTarget {
+  const _ProxyTarget(this.url, {required this.split});
+
+  final String url;
+
+  /// 是否把读取拆成多连接分片；音频走单连接透传。
+  final bool split;
 }
 
 final class _ByteRange {

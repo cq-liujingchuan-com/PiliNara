@@ -1372,22 +1372,26 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     String video = dataSource.videoSource;
     if (dataSource.audioSource case final audio? when (audio.isNotEmpty)) {
       if (onlyPlayAudio.value) {
-        video = audio;
+        // 音频也经本机代理，由 Dart 的 TLS 栈连 CDN；mpv 的 mbedtls 在
+        // 部分 CDN 节点上会握手失败（-0x7280），且失败时播放器不会换源。
+        // 音频码率低，单连接透传即可，不拆分。
+        video = _accelerateVideo(audio, dataSource, split: false);
       } else {
-        video = _accelerateVideo(video, dataSource);
+        final videoUrl = _accelerateVideo(video, dataSource);
+        final audioUrl = _accelerateVideo(audio, dataSource, split: false);
         // dely_open need provide length
         video =
             ('edl://'
             '!no_chapters;'
             // '!delay_open,media_type=video;'
-            '%${dataSource is FileSource ? utf8.encode(video).length : video.length}%$video;'
+            '%${dataSource is FileSource ? utf8.encode(videoUrl).length : videoUrl.length}%$videoUrl;'
             '!new_stream;!no_chapters;'
             // '!delay_open,media_type=audio;'
-            '%${dataSource is FileSource ? utf8.encode(audio).length : audio.length}%$audio');
+            '%${dataSource is FileSource ? utf8.encode(audioUrl).length : audioUrl.length}%$audioUrl');
       }
       audioFilterExtras(_audioVolume, map: extras);
     } else {
-      video = _accelerateVideo(video, dataSource);
+      video = _accelerateVideo(video, dataSource, split: !onlyPlayAudio.value);
     }
     return Media(
       video,
@@ -1397,18 +1401,20 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   /// 点播视频交给本机多连接代理：拆成多路 Range 并发拉取再按序回写。
-  /// 直播、纯音频（码率低，单连接足够）、本地文件或关闭开关时原样返回；
+  /// 音频传 [split] = false 走单连接透传（码率低，拆分无收益）。
+  /// 直播、本地文件或关闭开关时原样返回；
   /// 代理未启动/绑定失败时 [CdnAccelerator.rewrite] 也会原样返回，不影响播放。
   /// 只改写交给 mpv 的地址，[dataSource] 仍保留真实 CDN 地址，自动 CDN
   /// 比较 host、切换节点都照旧工作。
-  String _accelerateVideo(String url, DataSource dataSource) {
-    if (isLive ||
-        onlyPlayAudio.value ||
-        dataSource is! NetworkSource ||
-        !Pref.cdnAccel) {
+  String _accelerateVideo(
+    String url,
+    DataSource dataSource, {
+    bool split = true,
+  }) {
+    if (isLive || dataSource is! NetworkSource || !Pref.cdnAccel) {
       return url;
     }
-    return CdnAccelerator.instance.rewrite(url);
+    return CdnAccelerator.instance.rewrite(url, split: split);
   }
 
   /// 重开当前媒体；[host] 非空时先把当前网络源里的视频/音频地址改写到该 CDN，

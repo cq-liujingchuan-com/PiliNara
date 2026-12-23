@@ -48,8 +48,14 @@ Future<void> main() async {
         result.headers.value('content-range') == 'bytes 0-${total - 1}/$total',
         'content-range ${result.headers.value('content-range')}',
       );
-      expect(result.headers.value('content-length') == '$total', 'length header');
-      expect(sameBytes(result.body, data), 'body mismatch ${result.body.length}');
+      expect(
+        result.headers.value('content-length') == '$total',
+        'length header',
+      );
+      expect(
+        sameBytes(result.body, data),
+        'body mismatch ${result.body.length}',
+      );
       expect(server.maxActive == 4, 'max concurrent ${server.maxActive}');
       expect(server.requests == 5, 'requests ${server.requests}');
     } finally {
@@ -66,10 +72,14 @@ Future<void> main() async {
     try {
       await acc.start();
       final start = 1000000;
-      final result = await fetch(acc.rewrite(server.url), range: 'bytes=$start-');
+      final result = await fetch(
+        acc.rewrite(server.url),
+        range: 'bytes=$start-',
+      );
       expect(result.status == 206, 'status ${result.status}');
       expect(
-        result.headers.value('content-range') == 'bytes $start-${total - 1}/$total',
+        result.headers.value('content-range') ==
+            'bytes $start-${total - 1}/$total',
         'content-range ${result.headers.value('content-range')}',
       );
       expect(sameBytes(result.body, data.sublist(start)), 'body mismatch');
@@ -87,10 +97,33 @@ Future<void> main() async {
     final acc = CdnAccelerator(connections: 4, chunkSize: 1024 * 1024);
     try {
       await acc.start();
-      final result = await fetch(acc.rewrite(server.url), range: 'bytes=100-199');
+      final result = await fetch(
+        acc.rewrite(server.url),
+        range: 'bytes=100-199',
+      );
       expect(result.status == 206, 'status ${result.status}');
       expect(sameBytes(result.body, data.sublist(100, 200)), 'body mismatch');
       expect(server.requests == 1 && server.maxActive == 1, 'not single');
+    } finally {
+      await acc.stop();
+      await server.stop();
+    }
+  });
+
+  // 3b. 音频等 split:false 请求即使范围很大也只走一条上游连接，不拆分
+  await check('audio-single-connection-passthrough', () async {
+    final server = MockCdn(data);
+    await server.start();
+    final acc = CdnAccelerator(connections: 8, chunkSize: 1024 * 1024);
+    try {
+      await acc.start();
+      final result = await fetch(acc.rewrite(server.url, split: false));
+      expect(result.status == 200, 'status ${result.status}');
+      expect(sameBytes(result.body, data), 'body mismatch');
+      expect(
+        server.requests == 1 && server.maxActive == 1,
+        'requests ${server.requests} maxActive ${server.maxActive}',
+      );
     } finally {
       await acc.stop();
       await server.stop();
@@ -123,7 +156,10 @@ Future<void> main() async {
       await acc.start();
       final result = await fetch(acc.rewrite(server.url));
       expect(result.status == 206, 'status ${result.status}');
-      expect(sameBytes(result.body, data), 'body mismatch ${result.body.length}');
+      expect(
+        sameBytes(result.body, data),
+        'body mismatch ${result.body.length}',
+      );
       expect(
         server.attempts['bytes=2097152-3145727'] == 2,
         'attempts ${server.attempts['bytes=2097152-3145727']}',
@@ -191,7 +227,10 @@ Future<void> main() async {
       final result = await fetch(acc.rewrite(server.url))
           .timeout(const Duration(seconds: 30));
       expect(result.status == 206, 'status ${result.status}');
-      expect(sameBytes(result.body, data), 'body mismatch ${result.body.length}');
+      expect(
+        sameBytes(result.body, data),
+        'body mismatch ${result.body.length}',
+      );
       expect(server.requests > 10, 'requests ${server.requests}');
     } finally {
       await acc.stop();
@@ -209,7 +248,10 @@ Future<void> main() async {
       final result = await fetch(acc.rewrite(server.url))
           .timeout(const Duration(seconds: 30));
       expect(result.status == 206, 'status ${result.status}');
-      expect(sameBytes(result.body, data), 'body mismatch ${result.body.length}');
+      expect(
+        sameBytes(result.body, data),
+        'body mismatch ${result.body.length}',
+      );
       expect(
         server.attempts['bytes=2097152-3145727'] == 3,
         'attempts ${server.attempts['bytes=2097152-3145727']}',
@@ -236,8 +278,13 @@ Future<void> main() async {
           .timeout(const Duration(seconds: 30));
       sw.stop();
       expect(result.status == 206, 'status ${result.status}');
-      expect(sameBytes(result.body, small), 'body mismatch ${result.body.length}');
-      print('  slow: ${sw.elapsedMilliseconds}ms, max gap ${result.maxGapMs}ms');
+      expect(
+        sameBytes(result.body, small),
+        'body mismatch ${result.body.length}',
+      );
+      print(
+        '  slow: ${sw.elapsedMilliseconds}ms, max gap ${result.maxGapMs}ms',
+      );
       expect(result.maxGapMs < 800, 'max gap ${result.maxGapMs}ms');
     } finally {
       await acc.stop();
@@ -278,7 +325,11 @@ Future<({int status, HttpHeaders headers, Uint8List body})> fetch(
     await for (final chunk in response) {
       builder.add(chunk);
     }
-    return (status: response.statusCode, headers: response.headers, body: builder.takeBytes());
+    return (
+      status: response.statusCode,
+      headers: response.headers,
+      body: builder.takeBytes(),
+    );
   } finally {
     client.close(force: true);
   }
@@ -303,7 +354,11 @@ Future<({int status, Uint8List body, int maxGapMs})> fetchWithGaps(
       last = now;
       builder.add(chunk);
     }
-    return (status: response.statusCode, body: builder.takeBytes(), maxGapMs: maxGap);
+    return (
+      status: response.statusCode,
+      body: builder.takeBytes(),
+      maxGapMs: maxGap,
+    );
   } finally {
     client.close(force: true);
   }
@@ -376,7 +431,10 @@ class MockCdn {
         response.statusCode = 206;
         response.headers.set('content-type', 'video/mp4');
         response.headers.set('accept-ranges', 'bytes');
-        response.headers.set('content-range', 'bytes $start-$last/${data.length}');
+        response.headers.set(
+          'content-range',
+          'bytes $start-$last/${data.length}',
+        );
         response.headers.set('content-length', '${last - start + 1}');
         await _write(response, start, last);
         await response.close();
