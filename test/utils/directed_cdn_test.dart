@@ -12,11 +12,9 @@ void main() {
       for (final service in CDNService.values) {
         final host = service.host;
         if (host == null) continue;
-        final domestic =
-            !host.contains('akamaized') &&
-            !host.contains('ov.') &&
-            !host.contains('hk-bcache');
-        expect(DirectedCdn.isOfficialMirror(host), domestic, reason: host);
+        // 只认白名单里的官方国内云镜像（如 upos-*）；联通自建、香港节点等都不算
+        final official = DirectedCdn.officialMirrors.contains(host);
+        expect(DirectedCdn.isOfficialMirror(host), official, reason: host);
       }
       expect(
         DirectedCdn.isOfficialMirror(
@@ -68,7 +66,7 @@ void main() {
     const cuNode = 'cn-sccd-cu-01-09.bilivideo.com';
 
     setUp(() {
-      VideoUtils.setDirectedTraffic(false);
+      VideoUtils.directedTraffic = false;
       VideoUtils.debugDirectedMobile = null;
       VideoUtils.customCDNUrl = null;
       VideoUtils.autoCDN = false;
@@ -78,7 +76,7 @@ void main() {
     });
 
     tearDown(() {
-      VideoUtils.setDirectedTraffic(false);
+      VideoUtils.directedTraffic = false;
       VideoUtils.debugDirectedMobile = null;
       VideoUtils.customCDNUrl = null;
       VideoUtils.autoCDN = false;
@@ -94,7 +92,7 @@ void main() {
       VideoUtils.autoCdnHost = null;
       VideoUtils.cdnService = CDNService.akamai;
       VideoUtils.disableAudioCDN = true;
-      VideoUtils.setDirectedTraffic(true);
+      VideoUtils.directedTraffic = true;
 
       // 服务端给的第一条就是干净的官方镜像：原样使用，不改 host、不动签名。
       expect(VideoUtils.getCdnUrl([cleanAli, cleanCos]), cleanAli);
@@ -114,7 +112,7 @@ void main() {
 
     test('定向模式采用自动 CDN 选出的最快官方镜像，非官方 host 一律忽略', () {
       VideoUtils.debugDirectedMobile = true;
-      VideoUtils.setDirectedTraffic(true);
+      VideoUtils.directedTraffic = true;
 
       // 自动测速选中腾讯云 cos：即使服务端首条是阿里云，也改写到 cos，签名不动。
       VideoUtils.autoCDN = true;
@@ -134,7 +132,7 @@ void main() {
 
     test('PCDN 地址改写到官方镜像：回落 443、保留路径与签名', () {
       VideoUtils.debugDirectedMobile = true;
-      VideoUtils.setDirectedTraffic(true);
+      VideoUtils.directedTraffic = true;
       // 非标端口 + os=mcdn 的镜像地址：同一 host 回落 443。
       final portUrl = VideoUtils.getCdnUrl([
         'https://upos-sz-mirrorali.bilivideo.com:4483/upgcxcode/76/83/a.m4s?os=mcdn&upsig=s1',
@@ -156,7 +154,7 @@ void main() {
 
     test('不可跨 host 的 /v1/resource 与受保护前缀保持原样', () {
       VideoUtils.debugDirectedMobile = true;
-      VideoUtils.setDirectedTraffic(true);
+      VideoUtils.directedTraffic = true;
       const resource =
           'https://upos-sz-mirrorali.bilivideo.com:8082/v1/resource/abc?os=mcdn';
       expect(VideoUtils.getCdnUrl([resource]), resource);
@@ -167,7 +165,7 @@ void main() {
     test('WiFi 下定向模式不接管，沿用原有自定义 CDN', () {
       VideoUtils.debugDirectedMobile = false;
       VideoUtils.customCDNUrl = 'custom.example.test';
-      VideoUtils.setDirectedTraffic(true);
+      VideoUtils.directedTraffic = true;
       final uri = Uri.parse(VideoUtils.getCdnUrl([cleanAli]));
       expect(uri.host, 'custom.example.test');
       expect(uri.path, Uri.parse(cleanAli).path);
@@ -178,7 +176,7 @@ void main() {
     test('直播只在移动数据下接管：忽略手填 CDN，用服务端首个 host', () {
       VideoUtils.debugDirectedMobile = true;
       VideoUtils.liveCdnUrl = 'https://manual.live.example.test';
-      VideoUtils.setDirectedTraffic(true);
+      VideoUtils.directedTraffic = true;
       final codec = CodecItem(
         codecName: 'avc',
         currentQn: LiveQuality.origin,

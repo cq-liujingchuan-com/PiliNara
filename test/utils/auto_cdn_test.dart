@@ -1,5 +1,6 @@
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/utils/auto_cdn.dart';
+import 'package:PiliPlus/utils/cdn_speed_tester.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -160,6 +161,111 @@ void main() {
         ], ali),
         isNull,
       );
+    });
+
+    test('复赛大样本第一名胜出，即使初赛第一名是另一个节点', () {
+      final pick = AutoCdn.selectTournamentForTesting(
+        screen: [
+          (host: ali, speed: 9.0, score: 9.0),
+          (host: cos, speed: 6.0, score: 6.0),
+          (host: hw, speed: 5.0, score: 5.0),
+        ],
+        finals: [
+          (host: cos, speed: 8.0, score: 7.5),
+          (host: hw, speed: 5.5, score: 5.2),
+        ],
+        currentHost: ali,
+      );
+      expect(pick?.host, cos);
+      expect(pick?.speed, 8.0);
+    });
+
+    test('复赛全部超时或失败时退回初赛最佳有效节点', () {
+      final pick = AutoCdn.selectTournamentForTesting(
+        screen: [
+          (host: ali, speed: 3.0, score: 2.8),
+          (host: cos, speed: 2.0, score: 1.9),
+        ],
+        finals: [
+          (host: cos, speed: 9.0, score: null),
+        ],
+        currentHost: ali,
+      );
+      expect(pick?.host, ali);
+    });
+
+    test('复赛强制排除打不开的当前节点', () {
+      final pick = AutoCdn.selectTournamentForTesting(
+        screen: [
+          (host: ali, speed: 9.0, score: 9.0),
+          (host: cos, speed: 2.0, score: 2.0),
+          (host: hw, speed: 1.0, score: 1.0),
+        ],
+        finals: [
+          (host: ali, speed: 9.0, score: 9.0),
+          (host: cos, speed: 1.5, score: 1.5),
+        ],
+        currentHost: ali,
+        forceSwitch: true,
+      );
+      expect(pick?.host, cos);
+    });
+
+    test('初赛只取综合分最高的前 N 名，残片与失败不占名额', () {
+      final shortlist = AutoCdn.shortlistForTesting([
+        (host: ali, speed: 9.0, score: null),
+        (host: cos, speed: 6.0, score: 6.0),
+        (host: hw, speed: null, score: null),
+        (host: 'a', speed: 5.0, score: 5.0),
+        (host: 'b', speed: 4.0, score: 4.0),
+      ], limit: 2);
+      expect(shortlist, [cos, 'a']);
+    });
+  });
+
+  group('CdnSpeedTester.scoreFor', () {
+    test('平稳节点不扣分，累计停顿与最长冻住分别扣分', () {
+      const speed = 5.0;
+      final steady = CdnSpeedTester.scoreFor(
+        speed: speed,
+        elapsedUs: 4000000,
+        stallUs: 0,
+        maxGapUs: 100000,
+        completed: true,
+      );
+      expect(steady, speed);
+      final jitter = CdnSpeedTester.scoreFor(
+        speed: speed,
+        elapsedUs: 4000000,
+        stallUs: 1000000,
+        maxGapUs: 100000,
+        completed: true,
+      );
+      final frozen = CdnSpeedTester.scoreFor(
+        speed: speed,
+        elapsedUs: 4000000,
+        stallUs: 1000000,
+        maxGapUs: 1000000,
+        completed: true,
+      );
+      expect(jitter, lessThan(steady!));
+      expect(frozen, lessThan(jitter!));
+      expect(frozen, closeTo(speed / 1.5, 1e-9));
+    });
+
+    test('未测完的残片、非正分与非有限值都不参与排名', () {
+      double? score(double speed, {bool completed = true}) =>
+          CdnSpeedTester.scoreFor(
+            speed: speed,
+            elapsedUs: 2000000,
+            stallUs: 0,
+            maxGapUs: 0,
+            completed: completed,
+          );
+      expect(score(9.0, completed: false), isNull);
+      expect(score(0), isNull);
+      expect(score(-1), isNull);
+      expect(score(double.infinity), isNull);
     });
   });
 }

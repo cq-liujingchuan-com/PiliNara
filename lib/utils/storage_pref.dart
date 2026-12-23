@@ -514,7 +514,12 @@ abstract final class Pref {
 
   static CDNService get defaultCDNService {
     if (_setting.get(SettingBoxKey.CDNService) case final String cdnName) {
-      return CDNService.values.byName(cdnName);
+      final service = CDNService.values.byName(cdnName);
+      // 旧版本可能保存过海外/香港节点：升级后不再沿用，回退到服务端原始顺序。
+      if (service.overseas) {
+        return CDNService.backupUrl;
+      }
+      return service;
     }
     return CDNService.backupUrl;
   }

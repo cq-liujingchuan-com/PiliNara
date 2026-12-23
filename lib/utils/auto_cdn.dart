@@ -26,11 +26,12 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 /// - 即使没开启自动 CDN，卡顿/打不开也会触发故障兜底，不会一直卡在坏节点。
 ///
 /// 测速与选择：
-/// - 候选为内置点播 CDN 节点 + 当前节点，并发小流量探测（每节点最多
-///   [autoSampleBytes]、[autoSampleDuration]，首包后计时）；
+/// - 候选只保留内置境内点播节点 + 当前节点，海外/香港节点统一剔除；
+/// - 两阶段淘汰赛：先并发小样本初赛，再让前 [finalistCount] 名下载
+///   [finalSampleBytes] 大样本复赛，按持续吞吐与停顿决胜，避免短样本偶然性；
 /// - 定向流量模式只在官方国内云镜像里选；
-/// - 取速度最高的可用节点；当前节点仍可用且新节点优势不足
-///   （[switchRatio]/[strongSwitchRatio]）时保持当前节点，避免无谓切换；
+/// - 综合分 = 有效吞吐 / (1 + 累计停顿占比 + 最长冻住占比)，超时残片淘汰；
+/// - 每轮按复赛综合分直接选第一，当前节点只有真的排在第一名才保留；
 /// - 当前节点测速失败或确认打不开时直接换到其余节点里最快的；
 /// - 切换后写回设置，并把当前播放源改写到新 host 按原进度重拉；卡顿/换网
 ///   场景下播放已自行恢复则不打断，新节点在后续取流时生效。
@@ -56,15 +57,21 @@ abstract final class AutoCdn {
   /// 链接打开失败后的最短重试间隔
   static const Duration openFailedRetry = Duration(seconds: 30);
 
-  /// 自动测速单节点样本大小与时长
-  static const int autoSampleBytes = 512 * 1024;
-  static const Duration autoSampleDuration = Duration(seconds: 2);
-  static const Duration autoTimeout = Duration(seconds: 3);
+  /// 初赛：全部境内候选并发小样本，快速淘汰不通与明显慢的节点。
+  static const int screenSampleBytes = 256 * 1024;
+  static const Duration screenSampleDuration = Duration(milliseconds: 1500);
+  static const Duration screenTimeout = Duration(seconds: 2);
 
-  /// 测速并发数：不通的节点会一直等到 [autoTimeout]，并发太低会让故障
-  /// 切换拖到十几秒；统一用 6 路，一轮全量测速最坏约 2~3 个超时周期。
-  static const int startupConcurrency = 6;
-  static const int stallConcurrency = 6;
+  /// 复赛：初赛前 [finalistCount] 名换大样本复测，降低短样本的偶然性。
+  /// 2MB 样本能跨过 TCP 慢启动，也能暴露「前几百 KB 很快、随后掉速」的节点。
+  static const int finalSampleBytes = 2 * 1024 * 1024;
+  static const Duration finalSampleDuration = Duration(seconds: 4);
+  static const Duration finalTimeout = Duration(seconds: 5);
+  static const int finalistCount = 3;
+
+  /// 初赛并发数：境内约 13 个固定节点加当前节点，8 路两轮内跑完。
+  static const int startupConcurrency = 8;
+  static const int stallConcurrency = 8;
 
   /// 速度阈值与切换迟滞（MB/s）
   // 选路不再设「当前够快就不切」的迟滞：每轮按综合分直接选第一。
@@ -327,17 +334,18 @@ abstract final class AutoCdn {
         _lastOpenFailedAttempt = now;
       }
     }
-    CdnSpeedTester? tester;
+    CdnSpeedTester? screener;
+    CdnSpeedTester? finalTester;
     try {
       if (trigger == _Trigger.network) {
         await VideoUtils.refreshNetworkType();
       }
-      tester = CdnSpeedTester(
-        maxBytes: autoSampleBytes,
-        maxDuration: autoSampleDuration,
-        timeout: autoTimeout,
+      screener = CdnSpeedTester(
+        maxBytes: screenSampleBytes,
+        maxDuration: screenSampleDuration,
+        timeout: screenTimeout,
       );
-      final sample = await tester.getSample();
+      final sample = await screener.getSample();
       if (!enabled) {
         return;
       }
@@ -346,8 +354,8 @@ abstract final class AutoCdn {
       if (candidates.isEmpty) {
         return;
       }
-      final results = await _measureAll(
-        tester,
+      final screen = await _measureAll(
+        screener,
         candidates,
         concurrency: trigger == _Trigger.startup || trigger == _Trigger.network
             ? startupConcurrency
@@ -356,11 +364,45 @@ abstract final class AutoCdn {
       if (!enabled) {
         return;
       }
-      final pick = _select(
-        results,
-        host,
-        forceSwitch: trigger == _Trigger.openFailed,
+      final forceSwitch = trigger == _Trigger.openFailed;
+      final finalists = _shortlist(
+        screen,
+        limit: finalistCount,
+        currentHost: host,
+        forceSwitch: forceSwitch,
       );
+      _NodeResult? pick;
+      if (finalists.isNotEmpty) {
+        final finalTargets = [
+          for (final result in finalists)
+            _Candidate(
+              result.host,
+              candidates.firstWhere((c) => c.host == result.host).url,
+              result.label,
+            ),
+        ];
+        finalTester = CdnSpeedTester(
+          maxBytes: finalSampleBytes,
+          maxDuration: finalSampleDuration,
+          timeout: finalTimeout,
+        );
+        final finals = await _measureAll(
+          finalTester,
+          finalTargets,
+          concurrency: finalTargets.length,
+        );
+        if (!enabled) {
+          return;
+        }
+        pick = _selectFinal(
+          finals,
+          screen,
+          host,
+          forceSwitch: forceSwitch,
+        );
+      } else {
+        pick = _select(screen, host, forceSwitch: forceSwitch);
+      }
       if (pick == null) {
         return;
       }
@@ -385,7 +427,8 @@ abstract final class AutoCdn {
         debugPrint('auto cdn switch failed: $e');
       }
     } finally {
-      tester?.dispose();
+      finalTester?.dispose();
+      screener?.dispose();
       _running = false;
       _runningTrigger = null;
       if (_pendingOpenFailed) {
@@ -410,7 +453,8 @@ abstract final class AutoCdn {
   ) {
     final seen = <String>{};
     final candidates = <_Candidate>[];
-    for (final service in CDNService.values) {
+    // 只用境内节点：海外/香港节点在境内网络下延迟高、抖动大，已从枚举标记。
+    for (final service in CDNService.domestic) {
       final host = service.host;
       if (host == null || host.isEmpty || !seen.add(host)) {
         continue;
@@ -430,6 +474,7 @@ abstract final class AutoCdn {
     if (currentHost != null &&
         currentHost.isNotEmpty &&
         seen.add(currentHost) &&
+        !CdnNodeStore.isOverseasHost(currentHost) &&
         (!VideoUtils.directedActive ||
             DirectedCdn.isOfficialMirror(currentHost))) {
       final url = VideoUtils.urlForHost(sample.playUrls, currentHost);
@@ -526,6 +571,51 @@ abstract final class AutoCdn {
         : (host: pick.host, speed: pick.speed ?? pick.score!);
   }
 
+  /// 测试注入：初赛按综合分取前 [limit] 名，返回晋级节点的 host。
+  @visibleForTesting
+  static List<String> shortlistForTesting(
+    List<({String host, double? speed, double? score})> results, {
+    int limit = finalistCount,
+    String? currentHost,
+    bool forceSwitch = false,
+  }) {
+    final shortlist = _shortlist(
+      [
+        for (final result in results)
+          _NodeResult(result.host, result.host, result.speed, result.score),
+      ],
+      limit: limit,
+      currentHost: currentHost,
+      forceSwitch: forceSwitch,
+    );
+    return [for (final result in shortlist) result.host];
+  }
+
+  /// 测试注入：复赛从大样本结果中决胜，全失败时退回初赛结果。
+  @visibleForTesting
+  static ({String host, double speed})? selectTournamentForTesting({
+    required List<({String host, double? speed, double? score})> screen,
+    required List<({String host, double? speed, double? score})> finals,
+    String? currentHost,
+    bool forceSwitch = false,
+  }) {
+    final pick = _selectFinal(
+      [
+        for (final result in finals)
+          _NodeResult(result.host, result.host, result.speed, result.score),
+      ],
+      [
+        for (final result in screen)
+          _NodeResult(result.host, result.host, result.speed, result.score),
+      ],
+      currentHost,
+      forceSwitch: forceSwitch,
+    );
+    return pick == null
+        ? null
+        : (host: pick.host, speed: pick.speed ?? pick.score!);
+  }
+
   /// 从测速结果里挑出综合分最高的可用节点：有效吞吐越高、启动越快、
   /// 中途停顿越少越优先。没有「当前够快就不切」的迟滞，当前节点只有真的
   /// 排在第一名才保留；超时残片、失败与非正分一律不参与。
@@ -533,6 +623,17 @@ abstract final class AutoCdn {
   /// [forceSwitch] 用于「当前节点打不开」：即使测速时它还能勉强下载，也强制
   /// 排除它，改选其余可用节点里最快的那个。
   static _NodeResult? _select(
+    List<_NodeResult> results,
+    String? currentHost, {
+    bool forceSwitch = false,
+  }) {
+    final valid = _ranked(results, currentHost, forceSwitch: forceSwitch);
+    return valid.isEmpty ? null : valid.first;
+  }
+
+  /// 按综合分从高到低筛出有效节点：超时残片、失败、非正分一律淘汰；
+  /// [forceSwitch] 用于「当前节点打不开」，此时强制排除当前节点。
+  static List<_NodeResult> _ranked(
     List<_NodeResult> results,
     String? currentHost, {
     bool forceSwitch = false,
@@ -547,10 +648,36 @@ abstract final class AutoCdn {
       }
       return true;
     }).toList()..sort((a, b) => b.score!.compareTo(a.score!));
-    if (valid.isEmpty) {
-      return null;
+    return valid;
+  }
+
+  /// 初赛晋级：只取综合分最高的前 [limit] 名进入大样本复测。
+  static List<_NodeResult> _shortlist(
+    List<_NodeResult> results, {
+    required int limit,
+    String? currentHost,
+    bool forceSwitch = false,
+  }) {
+    return _ranked(
+      results,
+      currentHost,
+      forceSwitch: forceSwitch,
+    ).take(limit).toList(growable: false);
+  }
+
+  /// 复赛决胜：复测中完整下载完大样本的节点里取综合分第一。复赛全部超时/
+  /// 失败时退回初赛最佳有效节点，避免因为一次瞬时波动无节点可选。
+  static _NodeResult? _selectFinal(
+    List<_NodeResult> finals,
+    List<_NodeResult> screen,
+    String? currentHost, {
+    bool forceSwitch = false,
+  }) {
+    final ranked = _ranked(finals, currentHost, forceSwitch: forceSwitch);
+    if (ranked.isNotEmpty) {
+      return ranked.first;
     }
-    return valid.first;
+    return _select(screen, currentHost, forceSwitch: forceSwitch);
   }
 
   static Future<void> _apply(
@@ -604,8 +731,10 @@ final class _NodeResult {
 
   final String host;
   final String label;
+
   /// 含建连/TTFB 的有效吞吐（MB/s），用于提示。
   final double? speed;
+
   /// 自动选路排名分；只有完整测完且为正的节点可参与。
   final double? score;
   final int? ttfbMs;

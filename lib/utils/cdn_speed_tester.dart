@@ -107,9 +107,13 @@ class CdnSpeedTester {
       final elapsed = now - requestStart;
       if (received <= 0 || dataStart == null || elapsed <= 0) return null;
       final speed = received / elapsed;
-      // 停顿已经包含在 elapsed 里，这里再按停顿占比扣一次分：同样吞吐下，
-      // 中途冻住 1 秒的节点排在持续平稳供流的节点之后。
-      final score = completed ? speed / (1 + stallUs / elapsed) : null;
+      final score = scoreFor(
+        speed: speed,
+        elapsedUs: elapsed,
+        stallUs: stallUs,
+        maxGapUs: maxGapUs,
+        completed: completed,
+      );
       final text = format(received, elapsed);
       return CdnSpeedResult(
         speed,
@@ -164,7 +168,9 @@ class CdnSpeedTester {
       }
 
       timer = Timer(maxDuration, () {
-        finish(snapshot(completed: false) ?? const CdnSpeedResult(null, '测速超时'));
+        finish(
+          snapshot(completed: false) ?? const CdnSpeedResult(null, '测速超时'),
+        );
       });
       sub = body.stream.listen(
         (chunk) {
@@ -217,7 +223,8 @@ class CdnSpeedTester {
       result = await completer.future;
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) {
-        result = snapshot(completed: false) ?? const CdnSpeedResult(null, '测速超时');
+        result =
+            snapshot(completed: false) ?? const CdnSpeedResult(null, '测速超时');
       } else {
         result = CdnSpeedResult(null, _describeError(e));
       }
@@ -235,6 +242,24 @@ class CdnSpeedTester {
 
   /// 展示文本（对话框里每行显示）
   Future<String> measure(String url) async => (await _run(url)).label;
+
+  /// 选路综合分（MB/s）：在含建连/TTFB 的有效吞吐上，对累计停顿和最长
+  /// 一次冻住分别扣分。累计停顿惩罚“经常一顿一顿”，最长间隔额外惩罚
+  /// “吞吐很高但中途突然冻住很久”；两项叠加后，平稳节点优先于忽快忽慢节点。
+  /// 只有完整测完且速度为正的样本才返回分数，超时残片不参与排名。
+  static double? scoreFor({
+    required double speed,
+    required int elapsedUs,
+    required int stallUs,
+    required int maxGapUs,
+    required bool completed,
+  }) {
+    if (!completed || elapsedUs <= 0 || speed <= 0 || !speed.isFinite) {
+      return null;
+    }
+    final freezeUs = maxGapUs > _stallGapUs ? maxGapUs : 0;
+    return speed / (1 + stallUs / elapsedUs + freezeUs / elapsedUs);
+  }
 
   /// 只取含首字节延迟的有效吞吐（MB/s）；自动选路请用 [measureResult] 的 score。
   Future<double?> measureMbps(String url) async => (await _run(url)).mbps;

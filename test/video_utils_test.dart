@@ -8,6 +8,12 @@ void main() {
     VideoUtils.cdnService = CDNService.ali;
     VideoUtils.customCDNUrl = null;
     VideoUtils.disableAudioCDN = false;
+    // 这些静态字段默认从 Pref/Hive 读取，单测未初始化存储，必须先显式赋值
+    VideoUtils.autoCDN = false;
+    VideoUtils.autoCdnHost = null;
+    VideoUtils.liveCdnUrl = null;
+    VideoUtils.directedTraffic = false;
+    VideoUtils.debugDirectedMobile = null;
   });
 
   group('normalizeCustomCDNHost', () {

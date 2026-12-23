@@ -121,9 +121,15 @@ abstract final class CdnNodeStore {
       if (region is! String || region.isEmpty || value is! List) {
         continue;
       }
+      // 海外/香港节点对境内用户只有高延迟和抖动，整区丢弃；「外建」等
+      // 混合地区里再按 host 剔除 --ov- 节点。
+      if (_overseasRegions.contains(region)) {
+        continue;
+      }
       final hosts = [
         for (final host in value)
-          if (host is String && isValidNodeHost(host)) host,
+          if (host is String && isValidNodeHost(host) && !isOverseasHost(host))
+            host,
       ];
       if (hosts.isNotEmpty) {
         out[region] = hosts;
@@ -140,6 +146,27 @@ abstract final class CdnNodeStore {
     '.bilivideo.cn',
     '.akamaized.net',
   ];
+
+  static const _overseasRegions = {'香港', '海外'};
+
+  static const _overseasHosts = {
+    'upos-hz-mirrorakam.akamaized.net',
+    'upos-sz-mirror08h.bilivideo.com',
+    'upos-sz-mirroraliov.bilivideo.com',
+    'upos-sz-mirrorcosov.bilivideo.com',
+    'upos-sz-mirrorhwov.bilivideo.com',
+    'upos-sz-mirrorcf1ov.bilivideo.com',
+  };
+
+  /// 是否是境外节点：上游节点表标注的海外/香港、外建 --ov- 节点以及各云
+  /// 厂商的海外镜像。自动择优、节点列表和手动选择统一排除。
+  static bool isOverseasHost(String host) {
+    final lower = host.toLowerCase();
+    return _overseasHosts.contains(lower) ||
+        lower.endsWith('.akamaized.net') ||
+        lower.startsWith('cn-hk-') ||
+        lower.contains('--ov-');
+  }
 
   static bool isValidNodeHost(String host) {
     if (!_hostRegex.hasMatch(host)) {

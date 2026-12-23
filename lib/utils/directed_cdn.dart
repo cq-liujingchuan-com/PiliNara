@@ -23,7 +23,6 @@ abstract final class DirectedCdn {
     'upos-sz-mirrorhwb.bilivideo.com',
     'upos-sz-mirrorhwo1.bilivideo.com',
     'upos-sz-mirror08c.bilivideo.com',
-    'upos-sz-mirror08h.bilivideo.com',
     'upos-sz-mirror08ct.bilivideo.com',
     'upos-tf-all-hw.bilivideo.com',
     'upos-tf-all-tx.bilivideo.com',

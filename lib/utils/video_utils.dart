@@ -61,7 +61,7 @@ abstract final class VideoUtils {
   ];
 
   // host 首段为 API/上报类前缀的域名不参与自定义节点替换
-  static final _blockedHostPrefix = RegExp(r'^(?:bvc|data|pbp|api)\w*\.');
+  static final _blockedHostPrefix = RegExp(r'^(?:bvc|data|pbp|api)[\w-]*\.');
 
   static bool _isReplaceableMediaHost(String host) {
     final lower = host.toLowerCase();
@@ -300,9 +300,17 @@ abstract final class VideoUtils {
       return _pickDirectedUrl(urls, preferredHost: preferred);
     } else {
       defaultCDNService ??= cdnService;
-      customHost ??= applyCustomCDN
-          ? (autoCDN ? autoCdnHost : customCDNUrl)
-          : null;
+      if (customHost == null && applyCustomCDN) {
+        if (autoCDN) {
+          // 旧版本可能存过海外/香港节点，自动选路不再使用。
+          final host = autoCdnHost;
+          if (host != null && !CdnNodeStore.isOverseasHost(host)) {
+            customHost = host;
+          }
+        } else {
+          customHost = customCDNUrl;
+        }
+      }
       if (isAudio && disableAudioCDN) {
         customHost = null;
       }

@@ -242,7 +242,7 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
     final tester = _tester!;
     try {
       final sample = await tester.getSample();
-      for (final service in CDNService.values) {
+      for (final service in CDNService.domestic) {
         if (!mounted) return;
         // 显式绕过全局自定义节点，否则每行测到的都是同一个自定义 host
         final url = VideoUtils.getCdnUrl(
@@ -295,7 +295,7 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
   @override
   Widget build(BuildContext context) {
     final customHost = VideoUtils.customCDNUrl;
-    const services = CDNService.values;
+    final services = CDNService.domestic;
     return AlertDialog(
       clipBehavior: Clip.hardEdge,
       title: const Text('CDN 设置'),
