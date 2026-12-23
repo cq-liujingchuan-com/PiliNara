@@ -6,6 +6,8 @@ import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
+import 'package:PiliPlus/plugin/pl_player/view/widgets.dart'
+    show buildSeekPreviewWidget;
 import 'package:PiliPlus/plugin/pl_player/widgets/player_progress_bar.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -284,9 +286,32 @@ class _FeedItemPage extends StatelessWidget {
       } else {
         liked = video.liked;
         coinNum = video.coinNum;
-        hasFav = video.hasFav;
+       hasFav = video.hasFav;
+     }
+      // 竖屏页铺满全屏：快进位移换算与预览窗都以全屏宽高为基准
+      final Size feedSize = MediaQuery.sizeOf(context);
+      // 长按快进收尾：拖动过就按横屏 _onHorizontalDragEnd 落盘进度，
+      // 没拖动就是普通长按倍速，松手恢复原速。Cancel 同 End，防止倍速卡住。
+      void endLongPress() {
+        final player = controller.plPlayerController;
+        if (controller.isLongPressSeeking) {
+          controller.isLongPressSeeking = false;
+          if (player.seekToPos case final seekToPos?) {
+            feedBack();
+            player
+              ..position.value = seekToPos.inSeconds
+              ..seekTo(seekToPos)
+              ..seekToPos = null;
+          } else {
+            player.position.value =
+                player.videoPlayerController?.state.position.inSeconds ?? 0;
+          }
+          player.onSeekEnd();
+        } else {
+          controller.setLongPressSpeed(false);
+        }
       }
-      return GestureDetector(
+     return GestureDetector(
         behavior: HitTestBehavior.opaque,
         // 单击只切界面显隐：不打断播放，画面立刻干净
         onTap: () {
@@ -300,15 +325,51 @@ class _FeedItemPage extends StatelessWidget {
           feedBack();
           controller.togglePlay();
         },
-        // 长按倍速：直接借用横屏播放器那套状态机，松手自己恢复
-        onLongPressStart: (_) {
+       // 长按倍速：直接借用横屏播放器那套状态机，松手自己恢复
+       onLongPressStart: (_) {
+         if (!active) return;
+         feedBack();
+          controller.isLongPressSeeking = false;
+         controller.setLongPressSpeed(true);
+       },
+        // 按住后横向拖动＝快进（复用横屏 seek 状态机）；竖向或没动＝仍是倍速
+        onLongPressMoveUpdate: (details) {
           if (!active) return;
-          feedBack();
-          controller.setLongPressSpeed(true);
+          final Offset origin = details.offsetFromOrigin;
+          final dx = origin.dx.abs();
+          final dy = origin.dy.abs();
+          if (!controller.isLongPressSeeking && (dx < 24 || dx < 3 * dy)) {
+            return;
+          }
+          final player = controller.plPlayerController;
+          if (!controller.isLongPressSeeking) {
+            controller.isLongPressSeeking = true;
+            controller.longPressSeekBaseDx = origin.dx;
+            // 撤掉长按倍速，进入 seek 状态机
+            controller.setLongPressSpeed(false);
+            player.onSeekStart(player.position.value);
+          }
+          // 与横屏 _onHorizontalDragUpdate 同款：基准时间 + 位移换算偏移
+          final curPos =
+              player.seekToPos?.inMilliseconds ??
+              player.seekPosition.value * 1000;
+          final dragDx = origin.dx - controller.longPressSeekBaseDx;
+          final posDelta = (player.sliderScale * dragDx / feedSize.width)
+              .round();
+          final newPos = (curPos + posDelta).clamp(
+            0,
+            player.durationInMilliseconds,
+          );
+          final seconds = newPos ~/ 1000;
+          player
+            ..seekToPos = Duration(milliseconds: newPos)
+            ..seekPosition.value = seconds;
+          if (!player.isFileSource && player.showSeekPreview) {
+            player.updatePreviewIndex(seconds);
+          }
         },
-        onLongPressEnd: (_) {
-          controller.setLongPressSpeed(false);
-        },
+        onLongPressEnd: (_) => endLongPress(),
+        onLongPressCancel: endLongPress,
         // 双指放大/缩小：单指留给 PageView 翻页，两指才缩放
         onScaleStart: (_) {
           if (!active) return;
@@ -398,6 +459,19 @@ class _FeedItemPage extends StatelessWidget {
                 ],
               );
             }),
+            // 长按快进的帧预览小窗（复用横屏）：showPreview 为 true 时居中显示。
+            // _FeedItemPage 是 StatelessWidget 没有 mounted，预览只在手势期间可见，
+            // 传 () => true 安全。
+            if (!controller.plPlayerController.isLive &&
+                controller.plPlayerController.showSeekPreview)
+              Positioned.fill(
+                child: buildSeekPreviewWidget(
+                  controller.plPlayerController,
+                  feedSize.width,
+                  feedSize.height,
+                  () => true,
+                ),
+              ),
             _zoomBadge(context),
           ],
         ),

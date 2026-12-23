@@ -39,8 +39,17 @@ class VerticalFeedController extends GetxController {
   final RxInt currentIndex = RxInt(0);
   final RxBool loading = RxBool(false);
   final RxBool end = RxBool(false);
-  final RxnString listError = RxnString();
-  final RxnString itemError = RxnString();
+ final RxnString listError = RxnString();
+ final RxnString itemError = RxnString();
+
+  /// 长按快进手势状态：false＝还在长按倍速，true＝已切成「水平拖动快进」。
+  /// _FeedItemPage 是 StatelessWidget，手势回调之间靠这两个字段共享状态；
+  /// 同一时刻只有 active 页响应长按，多页共用控制器不会串。
+  bool isLongPressSeeking = false;
+
+  /// 切入快进那一刻的横向偏移基准（offsetFromOrigin.dx），
+  /// 之后每帧位移 = 当前 dx - 基准，再按 sliderScale 换算成时间偏移。
+  double longPressSeekBaseDx = 0;
 
   /// 当前页正在换源（滑到新视频到播放器就绪之间），给 UI 一个加载态
   final RxBool switching = RxBool(false);
