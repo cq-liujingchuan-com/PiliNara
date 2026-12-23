@@ -1,2 +1,6 @@
 #include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"
 #include "Generated.xcconfig"
+
+// CI 用 --no-codesign 构建（后续由脚本 ad-hoc 签名）；显式禁签，避免 Xcode 升级后
+// xcodebuild 仍去验证 Development Team / Provisioning Profile 导致构建失败。
+CODE_SIGNING_ALLOWED = NO
