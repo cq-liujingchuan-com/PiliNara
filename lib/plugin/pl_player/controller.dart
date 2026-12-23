@@ -3017,11 +3017,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 提前预热雪碧图预览：拉 videoshot 接口 + 预解当前时刻的子图，
   /// 让后续拖动 seek 时预览窗立刻有图（竖屏长按快进在 onLongPressStart 调用）。
+  /// 只预热、不显示：数据就绪前不能把空壳占位窗（转圈）亮出来。
   void prewarmSeekPreview() {
     if (!_canUseSeekPreview) {
       return;
     }
-    showPreview.value = true;
     unawaited(ensureVideoShot());
   }
 
@@ -3063,6 +3063,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (!_canUseSeekPreview) {
       return;
     }
+    // 记住本次请求的时间点：若雪碧图接口还在路上，等响应回来要按这里补算帧序号，
+    // 不能拿桌面端悬停时的旧值（竖屏流不会走桌面悬停状态机）。
+    progressPreviewSeconds.value = seconds;
     showPreview.value = true;
     if (videoShot == null) {
       previewIndex.value = null;

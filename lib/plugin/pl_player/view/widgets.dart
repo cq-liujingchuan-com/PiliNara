@@ -120,8 +120,10 @@ Widget buildSeekPreviewWidget(
   PlPlayerController plPlayerController,
   double maxWidth,
   double maxHeight,
-  ValueGetter<bool> isMounted,
-) {
+  ValueGetter<bool> isMounted, {
+  double? previewHeight,
+  AlignmentGeometry previewAlignment = Alignment.center,
+}) {
   return Obx(
     () {
       if (!plPlayerController.showPreview.value) {
@@ -132,6 +134,7 @@ Widget buildSeekPreviewWidget(
         final height = desktopSeekPreviewHeight(
           plPlayerController,
           maxHeight,
+          previewHeight: previewHeight,
         );
 
         Widget positionPreview(Widget child, double width) {
@@ -149,7 +152,7 @@ Widget buildSeekPreviewWidget(
             );
           }
           return Align(
-            alignment: Alignment.center,
+            alignment: previewAlignment,
             child: child,
           );
         }
@@ -160,6 +163,7 @@ Widget buildSeekPreviewWidget(
           final width = desktopSeekPreviewWidth(
             plPlayerController,
             maxHeight,
+            previewHeight: previewHeight,
           );
           return positionPreview(
             _SeekPreviewPlaceholder(
@@ -181,6 +185,7 @@ Widget buildSeekPreviewWidget(
         final width = desktopSeekPreviewWidth(
           plPlayerController,
           maxHeight,
+          previewHeight: previewHeight,
         );
 
         return positionPreview(
@@ -238,8 +243,13 @@ Widget buildSeekPreviewWidget(
 
 double desktopSeekPreviewHeight(
   PlPlayerController plPlayerController,
-  double maxHeight,
-) {
+  double maxHeight, {
+  double? previewHeight,
+}) {
+  // 调用方指定高度时（竖屏浮层），按它来；不传则保持横屏原来的自适应尺寸。
+  if (previewHeight != null && previewHeight > 0) {
+    return math.min(previewHeight, maxHeight);
+  }
   final double scale =
       plPlayerController.isFullScreen.value &&
           (PlatformUtils.isDesktop || !plPlayerController.isVertical)
@@ -255,15 +265,21 @@ double desktopSeekPreviewHeight(
 
 double desktopSeekPreviewWidth(
   PlPlayerController plPlayerController,
-  double maxHeight,
-) {
+  double maxHeight, {
+  double? previewHeight,
+}) {
   plPlayerController.desktopProgressPreviewLayoutVersion.value;
+  final height = desktopSeekPreviewHeight(
+    plPlayerController,
+    maxHeight,
+    previewHeight: previewHeight,
+  );
   final data = plPlayerController.videoShot?.dataOrNull;
   if (data == null) {
-    return desktopSeekPreviewHeight(plPlayerController, maxHeight) * 16 / 9;
+    return height * 16 / 9;
   }
   return desktopSeekPreviewWidthFromSize(
-    height: desktopSeekPreviewHeight(plPlayerController, maxHeight),
+    height: height,
     imgXSize: data.imgXSize,
     imgYSize: data.imgYSize,
   );

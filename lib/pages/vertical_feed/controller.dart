@@ -175,6 +175,8 @@ class VerticalFeedController extends GetxController {
 
   @override
   void onClose() {
+    // 预览窗是竖屏流的临时浮层，路由关闭时无论手势是否正常结束都要收掉。
+    plPlayerController.hidePreview();
     _closed = true;
     _playToken++;
     _dmTrendToken++;

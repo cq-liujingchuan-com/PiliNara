@@ -292,24 +292,38 @@ class _FeedItemPage extends StatelessWidget {
      }
       // 竖屏页铺满全屏：快进位移换算与预览窗都以全屏宽高为基准
       final Size feedSize = MediaQuery.sizeOf(context);
+      // 预览窗底边距屏幕底 = 底部安全区 + 底部栏 50（上 4 + 内容 40 + 下 6）
+      // + 进度条高 10（拇指直径）+ 间距 10；与底部栏的尺寸约定保持一致。
+      final double previewBottom =
+          MediaQuery.paddingOf(context).bottom + 70;
+      // 比横屏预览大：约为屏宽的三分之一高（16:9 时宽约 60% 屏宽），
+      // 小屏不低于 112，大屏不超过 168。
+      final double previewHeight =
+          (feedSize.width * 0.34).clamp(112.0, 168.0).toDouble();
       // 长按快进收尾：拖动过就按横屏 _onHorizontalDragEnd 落盘进度，
       // 没拖动就是普通长按倍速，松手恢复原速。Cancel 同 End，防止倍速卡住。
       void endLongPress() {
         final player = controller.plPlayerController;
+        // 预览窗只属于这一轮长按：松手或手势取消都立刻收掉，不等 seek 落盘。
         if (controller.isLongPressSeeking) {
           controller.isLongPressSeeking = false;
           if (player.seekToPos case final seekToPos?) {
             feedBack();
             player
+              ..hidePreview()
               ..position.value = seekToPos.inSeconds
               ..seekTo(seekToPos)
-              ..seekToPos = null;
+              ..seekToPos = null
+              ..onSeekEnd();
           } else {
-            player.position.value =
-                player.videoPlayerController?.state.position.inSeconds ?? 0;
+            player
+              ..hidePreview()
+              ..position.value =
+                  player.videoPlayerController?.state.position.inSeconds ?? 0
+              ..onSeekEnd();
           }
-          player.onSeekEnd();
         } else {
+          player.hidePreview();
           controller.setLongPressSpeed(false);
         }
       }
@@ -331,6 +345,8 @@ class _FeedItemPage extends StatelessWidget {
           onLongPressStart: (_) {
             if (!active) return;
             feedBack();
+            // 先清掉可能残留的上一轮预览，再开始这一轮。
+            controller.plPlayerController.hidePreview();
             controller.isLongPressSeeking = false;
             controller.setLongPressSpeed(true);
             // 预热雪碧图：进长按就拉接口 + 解码子图，拖动时预览窗才有图可显
@@ -469,17 +485,32 @@ class _FeedItemPage extends StatelessWidget {
                 ],
               );
             }),
-            // 长按快进的帧预览小窗（复用横屏）：showPreview 为 true 时居中显示。
+            // 长按快进的帧预览小窗（复用横屏组件）：锚在底部进度条上方，
+            // 高度由父级指定，不再沿用横屏的小尺寸。
+            // 只有雪碧图与帧序号都就绪才出现：加载期间不显示转圈占位。
             // _FeedItemPage 是 StatelessWidget 没有 mounted，预览只在手势期间可见，
             // 传 () => true 安全。
             if (!controller.plPlayerController.isLive &&
                 controller.plPlayerController.showSeekPreview)
               Positioned.fill(
-                child: buildSeekPreviewWidget(
-                  controller.plPlayerController,
-                  feedSize.width,
-                  feedSize.height,
-                  () => true,
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: previewBottom),
+                  child: Obx(() {
+                    final player = controller.plPlayerController;
+                    if (!player.showPreview.value ||
+                        player.videoShot?.dataOrNull == null ||
+                        player.previewIndex.value == null) {
+                      return const SizedBox.shrink();
+                    }
+                    return buildSeekPreviewWidget(
+                      player,
+                      feedSize.width,
+                      feedSize.height - previewBottom,
+                      () => true,
+                      previewHeight: previewHeight,
+                      previewAlignment: Alignment.bottomCenter,
+                    );
+                  }),
                 ),
               ),
             _zoomBadge(context),
