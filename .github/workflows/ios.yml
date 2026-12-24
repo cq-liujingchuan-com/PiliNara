@@ -98,19 +98,33 @@ jobs:
             *)     ARCH=osx-x64 ;;
           esac
           DEST="$HOME/.local/pwsh-$VER"
+          # 自托管 runner 会复用 HOME：上次已装好的 pwsh 直接复用，避免每次构建都重新下载。
+          if [ -x "$DEST/pwsh" ]; then
+            echo "复用已安装的 pwsh：$DEST"
+            echo "$DEST" >> "$GITHUB_PATH"
+            "$DEST/pwsh" -v
+            exit 0
+          fi
           mkdir -p "$DEST"
           echo "未找到 pwsh，安装 PowerShell $VER ($ARCH) 到 $DEST"
-          # 走镜像下载，镜像挂了再退回直连
+          # 走镜像下载，镜像挂了再退回直连；限制单次下载时长，避免镜像卡住时整个 job 无限挂起。
           URL="https://github.com/PowerShell/PowerShell/releases/download/v$VER/powershell-$VER-$ARCH.tar.gz"
+          ok=0
           for BASE in "${GH_PROXY:-}" ''; do
             if [ -n "$BASE" ]; then
-              if curl -fsSL --retry 2 --connect-timeout 15 "$BASE/$URL" -o "$DEST/pwsh.tar.gz"; then
+              if curl -fsSL --retry 1 --retry-delay 2 --connect-timeout 15 --max-time 120 "$BASE/$URL" -o "$DEST/pwsh.tar.gz"; then
+                ok=1
                 break
               fi
-            elif curl -fsSL --retry 2 --connect-timeout 15 "$URL" -o "$DEST/pwsh.tar.gz"; then
+            elif curl -fsSL --retry 1 --retry-delay 2 --connect-timeout 15 --max-time 120 "$URL" -o "$DEST/pwsh.tar.gz"; then
+              ok=1
               break
             fi
           done
+          if [ "$ok" != 1 ]; then
+            echo '::error::PowerShell 下载失败（镜像与直连均超时或失败）'
+            exit 1
+          fi
           tar -xzf "$DEST/pwsh.tar.gz" -C "$DEST"
           rm -f "$DEST/pwsh.tar.gz"
           chmod +x "$DEST/pwsh"
