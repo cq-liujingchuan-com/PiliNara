@@ -1,4 +1,3 @@
-import 'package:PiliPlus/utils/dlna_utils.dart';
 import 'package:dlna_dart/dlna.dart';
 import 'package:dlna_dart/xmlParser.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -23,33 +22,30 @@ void main() {
     final device = deviceWithControlUrl(
       '_urn:schemas-upnp-org:service:AVTransport_control',
     );
-    expect(() => device.controlURL('AVTransport'), throwsFormatException);
-
-    normalizeLegacyDlnaControlUrls(device);
 
     expect(
       device.controlURL('AVTransport'),
       'http://192.0.2.1:49152/_urn:schemas-upnp-org:service:AVTransport_control',
     );
-    normalizeLegacyDlnaControlUrls(device);
     expect(
       device.info.serviceList.single['controlURL'],
-      './_urn:schemas-upnp-org:service:AVTransport_control',
+      '_urn:schemas-upnp-org:service:AVTransport_control',
     );
   });
 
   test('standard control URLs retain their original resolution', () {
-    for (final path in [
-      '/upnp/control/AVTransport',
-      'upnp/control/AVTransport',
-      'http://192.0.2.2:1234/control',
-      'https://example.com/control',
-    ]) {
+    const expected = {
+      '/upnp/control/AVTransport':
+          'http://192.0.2.1:49152/upnp/control/AVTransport',
+      'upnp/control/AVTransport':
+          'http://192.0.2.1:49152/upnp/control/AVTransport',
+      'http://192.0.2.2:1234/control': 'http://192.0.2.2:1234/control',
+      'https://example.com/control': 'https://example.com/control',
+    };
+    for (final MapEntry(key: path, value: url) in expected.entries) {
       final device = deviceWithControlUrl(path);
-      final original = device.controlURL('AVTransport');
-      normalizeLegacyDlnaControlUrls(device);
+      expect(device.controlURL('AVTransport'), url);
       expect(device.info.serviceList.single['controlURL'], path);
-      expect(device.controlURL('AVTransport'), original);
     }
   });
 
@@ -69,7 +65,6 @@ void main() {
         ],
       ),
     );
-    normalizeLegacyDlnaControlUrls(device);
     for (final service in ['AVTransport', 'RenderingControl']) {
       expect(
         device.controlURL(service),

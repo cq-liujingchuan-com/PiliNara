@@ -22,6 +22,8 @@ void main() {
   setUpAll(() async {
     tempDir = await Directory.systemTemp.createTemp('pilinara-account-test-');
     Hive.init(tempDir.path);
+    GStorage.setting = await Hive.openBox('setting');
+    GStorage.localCache = await Hive.openBox('localCache');
     GStorage.regAdapter();
     Accounts.account = await Hive.openBox<LoginAccount>('account');
   });
