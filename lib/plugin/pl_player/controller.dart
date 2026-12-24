@@ -55,8 +55,6 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
-import 'package:PiliPlus/utils/auto_cdn.dart';
-import 'package:PiliPlus/utils/cdn_accelerator.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:canvas_danmaku/canvas_danmaku.dart';
@@ -1342,26 +1340,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     applyVideoPictureParameters(player);
   }
 
-  /// 当前网络源实际使用的 CDN host（自动 CDN 以它作为「当前节点」比较）。
-  String? get _sourceHost {
-    final source = dataSource;
-    if (source is! NetworkSource) {
-      return null;
-    }
-    return Uri.tryParse(source.videoSource)?.host;
-  }
-
-  /// 当前播放源的原始候选（未改写），自动测速必须测这份真实地址。
-  List<String>? _sourceVideoUrls() {
-    final source = dataSource;
-    return source is NetworkSource ? source.videoUrls : null;
-  }
-
-  List<String>? _sourceAudioUrls() {
-    final source = dataSource;
-    return source is NetworkSource ? source.audioUrls : null;
-  }
-
   /// 用当前 [dataSource]、播放状态与临时配置拼出要交给 mpv 的媒体。
   Media _buildMedia(DataSource dataSource, {Duration? start}) {
     final Map<String, String> extras = {
@@ -1383,26 +1361,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     String video = dataSource.videoSource;
     if (dataSource.audioSource case final audio? when (audio.isNotEmpty)) {
       if (onlyPlayAudio.value) {
-        // 音频也经本机代理，由 Dart 的 TLS 栈连 CDN；mpv 的 mbedtls 在
-        // 部分 CDN 节点上会握手失败（-0x7280），且失败时播放器不会换源。
-        // 音频码率低，单连接透传即可，不拆分。
-        video = _accelerateVideo(audio, dataSource, split: false);
+        video = audio;
       } else {
-        final videoUrl = _accelerateVideo(video, dataSource);
-        final audioUrl = _accelerateVideo(audio, dataSource, split: false);
         // dely_open need provide length
         video =
             ('edl://'
             '!no_chapters;'
             // '!delay_open,media_type=video;'
-            '%${dataSource is FileSource ? utf8.encode(videoUrl).length : videoUrl.length}%$videoUrl;'
+            '%${dataSource is FileSource ? utf8.encode(video).length : video.length}%$video;'
             '!new_stream;!no_chapters;'
             // '!delay_open,media_type=audio;'
-            '%${dataSource is FileSource ? utf8.encode(audioUrl).length : audioUrl.length}%$audioUrl');
+            '%${dataSource is FileSource ? utf8.encode(audio).length : audio.length}%$audio');
       }
       audioFilterExtras(_audioVolume, map: extras);
-    } else {
-      video = _accelerateVideo(video, dataSource, split: !onlyPlayAudio.value);
     }
     return Media(
       video,
@@ -1411,30 +1382,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     );
   }
 
-  /// 点播视频交给本机多连接代理：拆成多路 Range 并发拉取再按序回写。
-  /// 音频传 [split] = false 走单连接透传（码率低，拆分无收益）。
-  /// 直播、本地文件或关闭开关时原样返回；
-  /// 代理未启动/绑定失败时 [CdnAccelerator.rewrite] 也会原样返回，不影响播放。
-  /// 只改写交给 mpv 的地址，[dataSource] 仍保留真实 CDN 地址，自动 CDN
-  /// 比较 host、切换节点都照旧工作。
-  String _accelerateVideo(
-    String url,
-    DataSource dataSource, {
-    bool split = true,
-  }) {
-    if (isLive || dataSource is! NetworkSource || !Pref.cdnAccel) {
-      return url;
-    }
-    return CdnAccelerator.instance.rewrite(url, split: split);
-  }
-
   /// 重开当前媒体。
   ///
-  /// [host] 非空（自动 CDN 选中了新节点）或 [reapplyCdn] 为 true（用户刚改
-  /// CDN 设置）时，按服务端原始候选地址和当前生效设置重新取视频/音频地址，
-  /// 从当前进度立即续播；只有拿不到原始候选地址时才退化为替换 host。
+  /// [reapplyCdn] 为 true（用户刚改 CDN 设置）时，按服务端原始候选地址和
+  /// 当前生效设置重新取视频/音频地址，从当前进度立即续播。
   Future<void> refreshPlayer({
-    String? host,
     bool reapplyCdn = false,
     bool forceReload = false,
   }) async {
@@ -1444,22 +1396,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
       if (dataSource is NetworkSource) {
         final source = dataSource as NetworkSource;
-        final wantSwitch = reapplyCdn || (host != null && host.isNotEmpty);
-        if (wantSwitch) {
-          String? video = source.videoSource;
+        if (reapplyCdn) {
+          var video = source.videoSource;
           var audio = source.audioSource;
           final videoUrls = source.videoUrls;
           if (videoUrls != null && videoUrls.isNotEmpty) {
-            // 用原始列表按当前设置重新选路：手动切基础/备用/内置节点，或
-            // 自动测速选中新 host，都走同一套 getCdnUrl，音频也同步换源。
+            // 用原始列表按当前设置重新选路：手动切基础/备用/内置节点或
+            // 自定义 host，都走同一套 getCdnUrl，音频也同步换源。
             video = VideoUtils.getCdnUrl(videoUrls);
             final audioUrls = source.audioUrls;
             if (audioUrls != null && audioUrls.isNotEmpty) {
               audio = VideoUtils.getCdnUrl(audioUrls, isAudio: true);
             }
-          } else if (host != null && host.isNotEmpty) {
-            video = VideoUtils.switchCdnHost(source.videoSource, host);
-            audio = VideoUtils.switchCdnHost(source.audioSource, host);
           }
           if (!forceReload &&
               video == source.videoSource &&
@@ -1467,7 +1415,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             return;
           }
           final next = NetworkSource(
-            videoSource: video!,
+            videoSource: video,
             audioSource: audio,
             videoUrls: videoUrls,
             audioUrls: source.audioUrls,
@@ -1651,22 +1599,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         if (isBuffering.value != buffering) {
           isBuffering.value = buffering;
         }
-        // 自动 CDN：只对点播网络源生效。连续卡顿超阈值或当前节点不可用时
-        // 测速选出最快可用节点，并真正用新 host 重新拉流。
-        if (!isLive && dataSource is NetworkSource) {
-          AutoCdn.onBufferingChanged(
-            buffering,
-            owner: this,
-            currentHost: _sourceHost,
-            videoUrls: _sourceVideoUrls,
-            audioUrls: _sourceAudioUrls,
-            reload: (host, force) async {
-              // 选中即生效：测速结束时即使已经恢复播放也按新节点重载，
-              // 否则旧连接会继续跑，设置里的「当前节点」与真实流量不一致。
-              await refreshPlayer(host: host, forceReload: force);
-            },
-          );
-        }
         if (!playerStatus.isCompleted) {
           _stopWakeLockTimer();
           _updatePlaybackState();
@@ -1684,9 +1616,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           }
         })),
       stream.error.listen((String event) {
-        // 错误事件发生时的真实节点：重试定时器要等 3 秒，期间可能已经切到
-        // 新节点，不能到那时才读 dataSource，否则会把健康的新节点记成失败。
-        final failedHost = _sourceHost;
         if (dataSource is FileSource &&
             event.startsWith("Failed to open file")) {
           return;
@@ -1701,9 +1630,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         }
         if (event.startsWith("Failed to open https://") ||
             event.startsWith("Can not open external file https://") ||
-            // 多连接加速失败时 mpv 报的是本机回环地址，同样要交给自动 CDN 换源
-            event.startsWith("Failed to open http://127.0.0.1:") ||
-            event.startsWith("Can not open external file http://127.0.0.1:") ||
             //tcp: ffurl_read returned 0xdfb9b0bb
             //tcp: ffurl_read returned 0xffffff99
             event.startsWith('tcp: ffurl_read returned ')) {
@@ -1727,21 +1653,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                   displayTime: customHost == null
                       ? const Duration(milliseconds: 500)
                       : const Duration(milliseconds: 3000),
-                );
-              }
-              // 链接直接打不开（如 TLS 握手失败）不用等满卡顿阈值：测速排除
-              // 当前失败节点并换到最快可用节点；即使播放器已退出缓冲也照样触发。
-              if (!isLive &&
-                  dataSource is NetworkSource &&
-                  (isBuffering.value || buffered.value == 0)) {
-                AutoCdn.onOpenFailed(
-                  owner: this,
-                  currentHost: failedHost,
-                  videoUrls: _sourceVideoUrls,
-                  audioUrls: _sourceAudioUrls,
-                  reload: (host, force) async {
-                    await refreshPlayer(host: host, forceReload: force);
-                  },
                 );
               }
               if (failed) {
@@ -2963,7 +2874,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
 
     _playerCount = 0;
-    AutoCdn.detach(this);
     if (removeSafeArea) {
       showSystemBar();
     }

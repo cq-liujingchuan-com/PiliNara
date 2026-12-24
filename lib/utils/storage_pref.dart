@@ -780,21 +780,18 @@ abstract final class Pref {
   static bool get continuePlayingPart =>
       _setting.get(SettingBoxKey.continuePlayingPart, defaultValue: true);
 
-  static bool get cdnSpeedTest =>
-      _setting.get(SettingBoxKey.cdnSpeedTest, defaultValue: true);
+  // v2.4.6：实验性测速与代理加速整体停用。即使旧版本持久化过 true，
+  // 这些读取口也只返回关闭，避免升级后旧偏好重新激活耗流链路。
+  static bool get cdnSpeedTest => false;
 
-  /// 自动 CDN：启动时与播放卡顿时自动测速并切到最快节点
-  static bool get autoCDN =>
-      _setting.get(SettingBoxKey.autoCDN, defaultValue: false);
+  static bool get autoCDN => false;
 
   static String? get autoCdnHost {
     final value = _setting.get(SettingBoxKey.autoCdnHost);
     return value is String && value.isNotEmpty ? value : null;
   }
 
-  /// 多线程拉流加速：点播视频拆成多路 Range 并发拉取（默认开启）
-  static bool get cdnAccel =>
-      _setting.get(SettingBoxKey.cdnAccel, defaultValue: true);
+  static bool get cdnAccel => false;
 
   /// 定向流量模式：优先联通线路，其次主流云厂商，最后海外/移动兜底
   static bool get directedTraffic =>

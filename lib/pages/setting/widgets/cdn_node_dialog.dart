@@ -27,8 +27,6 @@ class CdnNodeDialog extends StatefulWidget {
 class _CdnNodeDialogState extends State<CdnNodeDialog> {
   late final Future<Map<String, List<String>>> _future = CdnNodeStore.load();
   String? _region;
-  CdnSpeedTester? _tester;
-  final Map<String, ValueNotifier<String?>> _speedResults = {};
   bool _refreshing = false;
 
   String? get _currentHost {
@@ -38,15 +36,6 @@ class _CdnNodeDialogState extends State<CdnNodeDialog> {
       return host == null || host.isEmpty ? null : host;
     }
     return VideoUtils.customCDNUrl;
-  }
-
-  @override
-  void dispose() {
-    _tester?.dispose();
-    for (final notifier in _speedResults.values) {
-      notifier.dispose();
-    }
-    super.dispose();
   }
 
   String _initRegion(Map<String, List<String>> nodes) {
@@ -67,26 +56,6 @@ class _CdnNodeDialogState extends State<CdnNodeDialog> {
     GStorage.localCache.put(LocalCacheKey.cdnNodeRegion, region);
   }
 
-  Future<void> _testNode(String host) async {
-    final notifier = _speedResults[host]!;
-    if (notifier.value == '') {
-      return;
-    }
-    notifier.value = '';
-    String result;
-    try {
-      final tester = _tester ??= CdnSpeedTester(sample: widget.sample);
-      final sample = await tester.getSample();
-      final url = VideoUtils.getCdnUrl(sample.playUrls, customHost: host);
-      result = await tester.measure(url);
-    } catch (e) {
-      result = '测速失败';
-    }
-    if (mounted) {
-      notifier.value = result;
-    }
-  }
-
   Future<void> _refresh() async {
     setState(() => _refreshing = true);
     final error = await CdnNodeStore.refresh();
@@ -101,45 +70,6 @@ class _CdnNodeDialogState extends State<CdnNodeDialog> {
     String pad(int value) => value.toString().padLeft(2, '0');
     return '${time.year}-${pad(time.month)}-${pad(time.day)} '
         '${pad(time.hour)}:${pad(time.minute)}';
-  }
-
-  Widget _buildTrailing(String host) {
-    final notifier = _speedResults.putIfAbsent(
-      host,
-      () => ValueNotifier<String?>(null),
-    );
-    return ValueListenableBuilder(
-      valueListenable: notifier,
-      builder: (context, value, _) {
-        if (value == null) {
-          return IconButton(
-            tooltip: '测速',
-            visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.speed),
-            onPressed: () => _testNode(host),
-          );
-        }
-        if (value.isEmpty) {
-          return const Padding(
-            padding: EdgeInsets.all(8),
-            child: M3ELoadingIndicator(size: Size.square(20)),
-          );
-        }
-        return GestureDetector(
-          onTap: () => _testNode(host),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 96),
-            child: Text(
-              value,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.end,
-              style: const TextStyle(fontSize: 11),
-            ),
-          ),
-        );
-      },
-    );
   }
 
   Widget _buildHint(BuildContext context, String text) {
@@ -259,7 +189,6 @@ class _CdnNodeDialogState extends State<CdnNodeDialog> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      trailing: widget.isLive ? null : _buildTrailing(host),
                       onTap: () => Navigator.pop(context, host),
                     );
                   },

@@ -64,23 +64,6 @@ List<SettingsModel> get videoSettings => [
         : '当前使用：${Pref.liveCdnUrl ?? "默认"}',
     onTap: _showLiveCDNDialog,
   ),
-  const SwitchModel(
-    title: 'CDN 测速',
-    leading: Icon(Icons.speed),
-    subtitle: '测速通过模拟加载视频实现，注意流量消耗，结果仅供参考',
-    setKey: SettingBoxKey.cdnSpeedTest,
-    defaultVal: true,
-  ),
-  const SwitchModel(
-    title: '多线程拉流加速',
-    subtitle:
-        '点播由本机代理拆成最多 8 路按需向 CDN 拉取，再按顺序交给播放器；'
-        '全进程共享限速，退出播放即停止拉取。直播与纯音频不走分片。'
-        '修改后重新打开视频生效；若播放卡顿可关闭。',
-    leading: Icon(Icons.bolt_outlined),
-    setKey: SettingBoxKey.cdnAccel,
-    defaultVal: true,
-  ),
   SwitchModel(
     title: '音频不跟随 CDN 设置',
     subtitle: '直接采用备用 URL，可解决部分视频无声',

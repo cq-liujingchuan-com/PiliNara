@@ -4,18 +4,13 @@ import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/pages/setting/widgets/cdn_node_dialog.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
-import 'package:PiliPlus/utils/auto_cdn.dart';
 import 'package:PiliPlus/utils/cdn_node_store.dart';
-import 'package:PiliPlus/utils/cdn_speed_tester.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
-import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
-import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:material_ui/material_ui.dart';
 
-export 'package:PiliPlus/utils/cdn_speed_tester.dart';
 
 sealed class CdnSelectResult {
   const CdnSelectResult();
@@ -35,13 +30,6 @@ final class CdnCustomResult extends CdnSelectResult {
 
 final class CdnClearCustomResult extends CdnSelectResult {
   const CdnClearCustomResult();
-}
-
-/// 自动：启动时与播放卡顿时自动测速，切到最快节点（[enabled] 为 false 表示关闭）
-final class CdnAutoResult extends CdnSelectResult {
-  const CdnAutoResult(this.enabled);
-
-  final bool enabled;
 }
 
 /// 保存 CDN 选择的唯一入口：写存储、同步运行时静态变量、toast，并让正在
@@ -71,25 +59,8 @@ Future<void> applyCdnSelectResult(
       VideoUtils.customCDNUrl = null;
       await GStorage.setting.delete(SettingBoxKey.customCDNUrl);
       SmartDialog.showToast('已清除自定义 CDN$toastSuffix');
-    case CdnAutoResult(:final enabled):
-      VideoUtils.autoCDN = enabled;
-      if (enabled) {
-        // 自动与自定义节点互斥：开启自动就清掉手填的节点
-        VideoUtils.customCDNUrl = null;
-        await GStorage.setting.delete(SettingBoxKey.customCDNUrl);
-      } else {
-        VideoUtils.autoCdnHost = null;
-        await GStorage.setting.delete(SettingBoxKey.autoCdnHost);
-      }
-      await GStorage.setting.put(SettingBoxKey.autoCDN, enabled);
-      SmartDialog.showToast(
-        enabled ? '已开启自动 CDN$toastSuffix' : '已关闭自动 CDN$toastSuffix',
-      );
   }
-  if (result is CdnAutoResult && result.enabled) {
-    // 打开自动后马上实测一轮并立即切到胜者，不等启动延迟或卡顿。
-    AutoCdn.refreshNow();
-  } else if (applyNow) {
+  if (applyNow) {
     unawaited(PlPlayerController.instance?.refreshPlayer(reapplyCdn: true));
   }
 }
@@ -210,71 +181,12 @@ class CdnSelectDialog extends StatefulWidget {
 }
 
 class _CdnSelectDialogState extends State<CdnSelectDialog> {
-  late final bool _cdnSpeedTest = Pref.cdnSpeedTest;
-  CdnSpeedTester? _tester;
-  late final List<ValueNotifier<String?>> _speedResults;
-
-  @override
-  void initState() {
-    super.initState();
-    if (_cdnSpeedTest) {
-      _tester = CdnSpeedTester(sample: widget.sample);
-      _speedResults = List.generate(
-        CDNService.values.length,
-        (_) => ValueNotifier<String?>(null),
-      );
-      _testAll();
-    }
-  }
-
-  @override
-  void dispose() {
-    _tester?.dispose();
-    if (_cdnSpeedTest) {
-      for (final notifier in _speedResults) {
-        notifier.dispose();
-      }
-    }
-    super.dispose();
-  }
-
-  Future<void> _testAll() async {
-    final tester = _tester!;
-    try {
-      final sample = await tester.getSample();
-      for (final service in CDNService.domestic) {
-        if (!mounted) return;
-        // 显式绕过全局自定义节点，否则每行测到的都是同一个自定义 host
-        final url = VideoUtils.getCdnUrl(
-          sample.playUrls,
-          defaultCDNService: service,
-          applyCustomCDN: false,
-        );
-        final result = await tester.measure(url);
-        if (!mounted) return;
-        _speedResults[service.index].value = result;
-      }
-    } catch (e) {
-      if (kDebugMode) debugPrint('CDN speed test failed: $e');
-    }
-  }
-
-  /// 自动项副标题：没开时是说明，开了显示当前测速选中的节点
-  String get _autoSubtitle {
-    if (!VideoUtils.autoCDN) {
-      return 'WiFi/移动数据下自动选最快可用节点，节点不通时自动切换';
-    }
-    final host = VideoUtils.autoCdnHost;
-    return host == null
-        ? '已开启，将在启动、切换网络和播放异常时自动测速'
-        : '当前节点：${CdnNodeStore.labelOf(host) ?? host}';
-  }
+  // v2.4.6：打开对话框不再自动拉流测速，只保留用户明确点按的手动选项。
 
   Future<void> _pickNode() async {
     final host = await showDialog<String>(
       context: context,
-      builder: (context) =>
-          CdnNodeDialog(sample: _tester?.sample ?? widget.sample),
+      builder: (context) => CdnNodeDialog(sample: widget.sample),
     );
     if (host != null && mounted) {
       Navigator.pop(context, CdnCustomResult(host));
@@ -305,22 +217,6 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            M3eOptionItem(
-              leading: const Icon(Icons.auto_awesome_outlined),
-              title: const Text('自动'),
-              subtitle: Text(
-                _autoSubtitle,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              selected: VideoUtils.autoCDN,
-              selectionControl: true,
-              onTap: () => Navigator.pop(
-                context,
-                CdnAutoResult(!VideoUtils.autoCDN),
-              ),
-            ),
-            const SizedBox(height: 8),
             if (customHost != null) ...[
               M3eOptionItem(
                 selected: true,
@@ -349,16 +245,7 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
                     service == VideoUtils.cdnService,
                 selectionControl: true,
                 title: Text(service.desc),
-                subtitle: _cdnSpeedTest
-                    ? ValueListenableBuilder(
-                        valueListenable: _speedResults[service.index],
-                        builder: (context, value, _) => Text(
-                          value ?? '测速中',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      )
-                    : null,
+                subtitle: const Text('点按后仅切换节点并重开当前视频，不自动测速'),
                 onTap: () => Navigator.pop(context, CdnBuiltinResult(service)),
               ),
             const SizedBox(height: 8),

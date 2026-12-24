@@ -19,7 +19,8 @@ abstract final class VideoUtils {
   static String? customCDNUrl = Pref.customCDNUrl;
 
   /// 自动 CDN：开启后由卡顿测速选中节点，优先于自定义节点
-  static bool autoCDN = Pref.autoCDN;
+  /// v2.4.6：自动测速已停用；保留只读字段供手动选路代码兼容。
+  static bool autoCDN = false;
   static String? autoCdnHost = Pref.autoCdnHost;
   static String? liveCdnUrl = Pref.liveCdnUrl;
   static bool disableAudioCDN = Pref.disableAudioCDN;
