@@ -42,6 +42,7 @@ import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/asset_utils.dart';
 import 'package:PiliPlus/utils/desktop/window_controller.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
+import 'package:PiliPlus/utils/directed_cdn.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/extension/box_ext.dart';
 import 'package:PiliPlus/utils/extension/native_geometry_ext.dart';
@@ -89,6 +90,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   final PlaybackDiagnostics _playbackDiagnostics = PlaybackDiagnostics(
     write: Utils.reportError,
   );
+
+  /// 定向模式下已经尝试过的实际主机，以及本次打开已换线次数。
+  /// 重开必须换另一家官方镜像；同一主机上原地刷新不能解决 HTTP 403。
+  final Set<String> _directedAttemptedHosts = {};
+  int _directedRecoveryCount = 0;
+  bool _directedRecoveryInFlight = false;
+  bool _directedRecoveryStopped = false;
+  static const int _maxDirectedRecovery = 3;
 
   Player? _videoPlayerController;
   VideoController? _videoController;
@@ -1325,6 +1334,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   ) async {
     isBuffering.value = false;
     _heartDuration = 0;
+    _directedAttemptedHosts.clear();
+    _directedRecoveryCount = 0;
+    _directedRecoveryInFlight = false;
+    _directedRecoveryStopped = false;
+    if (dataSource is NetworkSource && VideoUtils.directedActive) {
+      for (final url in [dataSource.videoSource, dataSource.audioSource]) {
+        final host = url == null ? '' : (Uri.tryParse(url)?.host ?? '');
+        if (host.isNotEmpty) _directedAttemptedHosts.add(host.toLowerCase());
+      }
+    }
     position.value = seekTo?.inSeconds ?? 0;
     buffered.value = 0;
     danmakuController?.clear();
@@ -1416,6 +1435,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Future<void> refreshPlayer({
     bool reapplyCdn = false,
     bool forceReload = false,
+    String? preferredHost,
   }) async {
     if (dataSource is FileSource || isLive) {
       return;
@@ -1423,17 +1443,30 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
       if (dataSource is NetworkSource) {
         final source = dataSource as NetworkSource;
-        if (reapplyCdn) {
+        final requestedHost =
+            preferredHost != null &&
+                VideoUtils.directedActive &&
+                DirectedCdn.isOfficialMirror(preferredHost)
+            ? DirectedCdn.hostOf(preferredHost)
+            : null;
+        if (reapplyCdn || requestedHost != null) {
           var video = source.videoSource;
           var audio = source.audioSource;
           final videoUrls = source.videoUrls;
           if (videoUrls != null && videoUrls.isNotEmpty) {
             // 用原始列表按当前设置重新选路：手动切基础/备用/内置节点或
             // 自定义 host，都走同一套 getCdnUrl，音频也同步换源。
-            video = VideoUtils.getCdnUrl(videoUrls);
+            video = VideoUtils.getCdnUrl(
+              videoUrls,
+              preferredHost: requestedHost,
+            );
             final audioUrls = source.audioUrls;
             if (audioUrls != null && audioUrls.isNotEmpty) {
-              audio = VideoUtils.getCdnUrl(audioUrls, isAudio: true);
+              audio = VideoUtils.getCdnUrl(
+                audioUrls,
+                isAudio: true,
+                preferredHost: requestedHost,
+              );
             }
           }
           if (!forceReload &&
@@ -1448,7 +1481,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             audioUrls: source.audioUrls,
           );
           dataSource = next;
-          _playbackDiagnostics.onRetryRequested('用户切换 CDN');
+          // 用户主动换 CDN 时重新开始记录；自动换线则延续本次重试计数。
+          if (reapplyCdn) {
+            _directedRecoveryCount = 0;
+            _directedAttemptedHosts.clear();
+            _directedRecoveryStopped = false;
+          }
+          _playbackDiagnostics.onRetryRequested(
+            requestedHost != null ? '定向模式：改用其他官方镜像' : '用户切换 CDN',
+          );
           await ctr.open(
             _buildMedia(next, start: ctr.state.position),
             play: false,
@@ -1491,6 +1532,58 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (_autoPlay) {
       playIfExists();
     }
+  }
+
+  /// 挑下一条与本次已用主机不同的官方镜像。优先服务端实际下发的其他
+  /// 官方地址，再用兜底镜像表补足；不消耗流量做测速，也不尝试非白名单。
+  String? _nextDirectedRecoveryHost(NetworkSource source) {
+    if (_directedRecoveryCount >= _maxDirectedRecovery) return null;
+    for (final url in <String?>[source.videoSource, source.audioSource]) {
+      final host = url == null ? null : Uri.tryParse(url)?.host;
+      if (host != null && host.isNotEmpty) {
+        _directedAttemptedHosts.add(host.toLowerCase());
+      }
+    }
+    final candidates = DirectedCdn.recoveryHostsFor(
+      <String>[...?source.videoUrls, ...?source.audioUrls],
+      exclude: _directedAttemptedHosts,
+    );
+    if (candidates.isEmpty) return null;
+    _directedRecoveryCount++;
+    return candidates.first;
+  }
+
+  void _recoverDirectedPlayback() {
+    if (_directedRecoveryInFlight || _directedRecoveryStopped) return;
+    final source = dataSource;
+    if (source is! NetworkSource) return;
+    final nextHost = _nextDirectedRecoveryHost(source);
+    final diag = _playbackDiagnostics;
+    if (nextHost == null) {
+      _directedRecoveryStopped = true;
+      diag.onRecoveryDecision(
+        '定向换线停止：已尝试 $_directedRecoveryCount 次，不再原地重开',
+      );
+      SmartDialog.showToast(
+        '当前定向线路打不开，已停止重试\n可在设置关闭「B站定向流量支持」后换回普通线路',
+        displayTime: const Duration(milliseconds: 2500),
+      );
+      return;
+    }
+    _directedRecoveryInFlight = true;
+    diag.onRecoveryDecision(
+      '定向换线第 $_directedRecoveryCount/$_maxDirectedRecovery 次：'
+      '改用其他官方镜像 $nextHost',
+    );
+    SmartDialog.showToast(
+      '当前线路打不开，正在切换其他官方线路',
+      displayTime: const Duration(milliseconds: 800),
+    );
+    unawaited(
+      refreshPlayer(preferredHost: nextHost).whenComplete(() {
+        _directedRecoveryInFlight = false;
+      }),
+    );
   }
 
   List<StreamSubscription>? _subscriptions;
@@ -1676,6 +1769,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             //tcp: ffurl_read returned 0xdfb9b0bb
             //tcp: ffurl_read returned 0xffffff99
             event.startsWith('tcp: ffurl_read returned ')) {
+          // 定向模式的明文硬失败（如镜像返回 HTTP 403）不会靠原地刷新恢复：
+          // 立即换另一家官方镜像；失败次数耗尽后停下并明确提示。
+          if (VideoUtils.directedActive &&
+              dataSource is NetworkSource &&
+              (event.startsWith("Failed to open https://") ||
+                  event.startsWith("Can not open external file https://"))) {
+            _recoverDirectedPlayback();
+            return;
+          }
           EasyThrottle.throttle(
             'controllerStream.error.listen',
             const Duration(milliseconds: 10000),

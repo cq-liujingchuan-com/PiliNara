@@ -31,6 +31,23 @@ abstract final class DirectedCdn {
   /// PCDN 地址改写到官方镜像时的兜底主机。
   static const fallbackMirror = 'upos-sz-mirrorali.bilivideo.com';
 
+  /// 兜底镜像打开失败后的备选顺序：先换云厂商，避免在同一个镜像上原地重开。
+  /// 只列官方国内镜像；是否真正计入定向流量仍由运营商判定。
+  static const recoveryMirrors = <String>[
+    'upos-sz-mirrorhwo1.bilivideo.com',
+    'upos-sz-mirrorcoso1.bilivideo.com',
+    'upos-sz-mirror08c.bilivideo.com',
+    'upos-sz-mirroralio1.bilivideo.com',
+    'upos-sz-mirrorhw.bilivideo.com',
+    'upos-sz-mirrorcos.bilivideo.com',
+    'upos-sz-mirroralib.bilivideo.com',
+    'upos-sz-mirrorcosb.bilivideo.com',
+    'upos-sz-mirrorhwb.bilivideo.com',
+    'upos-sz-mirror08ct.bilivideo.com',
+    'upos-tf-all-hw.bilivideo.com',
+    'upos-tf-all-tx.bilivideo.com',
+  ];
+
   static final _officialSet = officialMirrors.toSet();
 
   /// 从完整 URL 或 host 中提取小写主机名，非法输入返回空串。
@@ -52,4 +69,28 @@ abstract final class DirectedCdn {
   /// 是否为 B 站官方国内云镜像主机。
   static bool isOfficialMirror(String hostOrUrl) =>
       _officialSet.contains(hostOf(hostOrUrl));
+
+  /// 生成官方镜像的换线顺序：优先本次服务端实际下发的其他官方地址，
+  /// 再用 [recoveryMirrors] 补足；[exclude] 中的主机不重复尝试。
+  static List<String> recoveryHostsFor(
+    Iterable<String> originalUrls, {
+    Iterable<String> exclude = const [],
+  }) {
+    final excluded = exclude.map(hostOf).where((h) => h.isNotEmpty).toSet();
+    final result = <String>[];
+    void addIfAvailable(String host) {
+      if (host.isEmpty || excluded.contains(host) || result.contains(host)) {
+        return;
+      }
+      if (isOfficialMirror(host)) result.add(host);
+    }
+
+    for (final url in originalUrls) {
+      addIfAvailable(hostOf(url));
+    }
+    for (final host in recoveryMirrors) {
+      addIfAvailable(host);
+    }
+    return result;
+  }
 }

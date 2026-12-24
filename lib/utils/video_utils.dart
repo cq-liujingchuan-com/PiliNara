@@ -286,6 +286,7 @@ abstract final class VideoUtils {
     String? customHost,
     bool applyCustomCDN = true,
     bool isAudio = false,
+    String? preferredHost,
   }) {
     final isDirectedCall =
         directedActive &&
@@ -296,10 +297,18 @@ abstract final class VideoUtils {
       // 定向模式接管点播/音频/下载：忽略手动 CDN 与音频例外，但采用自动
       // CDN 在官方镜像里测出的最快节点（仅限官方镜像，守住免流范围）。
       final autoHost = autoCDN ? autoCdnHost : null;
-      final preferred =
+      final automaticPreferred =
           autoHost != null && DirectedCdn.isOfficialMirror(autoHost)
           ? DirectedCdn.hostOf(autoHost)
           : null;
+      // 播放器换线时显式传入官方镜像；只接受官方白名单，不能借此把定向
+      // 流量改写到自建节点或非白名单主机。
+      final requested = preferredHost == null
+          ? null
+          : DirectedCdn.hostOf(preferredHost);
+      final preferred = requested != null && DirectedCdn.isOfficialMirror(requested)
+          ? requested
+          : automaticPreferred;
       return _pickDirectedUrl(urls, preferredHost: preferred);
     } else {
       defaultCDNService ??= cdnService;
