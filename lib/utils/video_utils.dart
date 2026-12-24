@@ -231,6 +231,24 @@ abstract final class VideoUtils {
           ).toString();
   }
 
+  /// 与当前 CDN 设置一致的播放候选：默认官方 CDN 时保留接口返回的完整顺序；
+  /// 用户指定自定义节点、切换 CDN 或音频旁路时，只返回 [getCdnUrl] 实际选中的那一条，
+  /// 避免播放器直接使用原始 playUrls 绕过 CDN 设置（自定义节点/音频旁路/UPOS 重写）。
+  static List<String> getCdnCandidates(
+    Iterable<String> urls, {
+    bool isAudio = false,
+  }) {
+    final list = <String>[];
+    for (final u in urls) {
+      if (u.isNotEmpty && !list.contains(u)) list.add(u);
+    }
+    if (list.isEmpty) return const [];
+    final useRaw = cdnService == CDNService.baseUrl &&
+        (customCDNUrl == null || (isAudio && disableAudioCDN));
+    if (useRaw) return list;
+    return [getCdnUrl(list, isAudio: isAudio)];
+  }
+
   static String getLiveCdnUrl(CodecItem e, {int index = 0}) {
     final urlInfo = e.urlInfo.getOrFirst(index);
     return (liveCdnUrl ?? urlInfo.host) + e.baseUrl + urlInfo.extra;

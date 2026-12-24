@@ -1013,7 +1013,7 @@ class VideoDetailController extends GetxController
       ..buffered.value = 0;
 
     firstVideo = findVideoByQa(currentVideoQa.code, setCodecs: true);
-    videoCandidates = List.of(firstVideo.playUrls);
+    videoCandidates = VideoUtils.getCdnCandidates(firstVideo.playUrls);
     videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
 
     /// 根据currentAudioQa 重新设置audioUrl
@@ -1022,7 +1022,10 @@ class VideoDetailController extends GetxController
         (i) => i.id == currentAudioQa!.code,
         orElse: () => data.dash!.audio!.first,
       );
-      audioCandidates = List.of(firstAudio.playUrls);
+      audioCandidates = VideoUtils.getCdnCandidates(
+        firstAudio.playUrls,
+        isAudio: true,
+      );
       audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
     }
 
@@ -1412,7 +1415,7 @@ class VideoDetailController extends GetxController
       currentDecodeFormats = targetDecode;
       currentVideoQa.value = VideoQuality.fromCode(targetQuality);
       _setVideoHeight();
-      videoCandidates = List.of(firstVideo.playUrls);
+      videoCandidates = VideoUtils.getCdnCandidates(firstVideo.playUrls);
       videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
 
       AudioItem? firstAudio;
@@ -1422,7 +1425,10 @@ class VideoDetailController extends GetxController
           audioList,
           plPlayerController.cacheAudioQa,
         );
-        audioCandidates = List.of(firstAudio.playUrls);
+        audioCandidates = VideoUtils.getCdnCandidates(
+          firstAudio.playUrls,
+          isAudio: true,
+        );
         audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
         currentAudioQa = AudioQuality.fromCode(firstAudio.id);
       } else {

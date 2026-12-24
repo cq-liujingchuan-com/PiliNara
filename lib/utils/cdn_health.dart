@@ -75,6 +75,11 @@ abstract final class CdnHealth {
     unawaited(currentNetwork());
   }
 
+  /// 采用系统连接变化事件给出的类型（wifi / cell / other）。
+  static void updateNetwork(String network) {
+    _network = network;
+  }
+
   static Future<void> ensureLoaded() {
     if (_stats != null) return Future.value();
     return _loading ??= _load();

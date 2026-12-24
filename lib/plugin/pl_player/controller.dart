@@ -1422,9 +1422,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     CdnHealth.refreshNetwork();
     _videoCandidates = CdnHealth.rank(CdnHealth.network, _rawVideoCandidates);
     _audioCandidates = CdnHealth.rank(CdnHealth.network, _rawAudioCandidates);
-    _activeVideoUrl = _videoCandidates.first;
+    _activeVideoUrl = _videoCandidates.isEmpty ? ds.videoSource : _videoCandidates.first;
     _activeAudioUrl = _audioCandidates.isEmpty ? ds.audioSource : _audioCandidates.first;
-    _triedUrls.add(_activeVideoUrl!);
+    if (_activeVideoUrl != null) _triedUrls.add(_activeVideoUrl!);
     if (_activeAudioUrl != null && _activeAudioUrl!.isNotEmpty) {
       _triedUrls.add(_activeAudioUrl!);
     }
@@ -1477,6 +1477,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _openHost = _activeHost();
   }
 
+  /// 用户暂停后隔很久才点播放、或打开后未自动播放时，
+  /// 起播耗时应从真正发起 play 的时刻算起，不能把暂停等待算进 CDN 评分。
+  void _markPlayRequestIfPending() {
+    if (!_openRecorded && _openStartedAt != null) {
+      _openStartedAt = DateTime.now();
+    }
+  }
+
   void _recordOpenSuccessIfNeeded() {
     final started = _openStartedAt;
     final host = _openHost;
@@ -1492,6 +1500,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (isLive || ds is! NetworkSource || _playerCount == 0) return false;
     final raw = onlyPlayAudio.value ? _rawAudioCandidates : _rawVideoCandidates;
     return raw.length > 1;
+  }
+
+  /// 重新打开 Media 时复用原 extras，但 vid 必须跟随当前音频模式，
+  /// 否则自动只听后换线/重连会带着过期的 vid=auto。
+  Map<String, String>? _extrasForReopen() {
+    final base = _lastExtras;
+    if (base == null) return null;
+    final extras = Map<String, String>.from(base);
+    extras['vid'] = onlyPlayAudio.value ? 'no' : 'auto';
+    return extras;
   }
 
   /// 播放失败或持续卡顿：把当前 host 记入被动评分，换到下一个未试过的候选并从当前进度续播。
@@ -1518,7 +1536,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
     }
     if (next == null) return false;
-    final extras = _lastExtras;
+    final extras = _extrasForReopen();
     if (extras == null) return false;
     _failoverBusy = true;
     try {
@@ -1543,6 +1561,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return false;
     } finally {
       _failoverBusy = false;
+      // 换线后缓冲可能一直为 true 而不再发新的 buffering 事件，
+      // 需要重新武装计时器，新线路若同样卡住 8 秒还能继续换下一条。
+      if (isBuffering.value && !playerStatus.isCompleted) {
+        _armStallWatch();
+      }
     }
   }
 
@@ -1574,11 +1597,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _audioCandidates = CdnHealth.rank(CdnHealth.network, _rawAudioCandidates);
     _activeVideoUrl = _videoCandidates.isEmpty ? ds.videoSource : _videoCandidates.first;
     _activeAudioUrl = _audioCandidates.isEmpty ? ds.audioSource : _audioCandidates.first;
-    _triedUrls.add(_activeVideoUrl!);
+    if (_activeVideoUrl != null) _triedUrls.add(_activeVideoUrl!);
     if (_activeAudioUrl != null && _activeAudioUrl!.isNotEmpty) {
       _triedUrls.add(_activeAudioUrl!);
     }
-    final extras = _lastExtras;
+    final extras = _extrasForReopen();
     if (extras == null) return;
     _failoverBusy = true;
     try {
@@ -1594,14 +1617,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     } catch (_) {
     } finally {
       _failoverBusy = false;
+      if (isBuffering.value && !playerStatus.isCompleted) {
+        _armStallWatch();
+      }
     }
   }
 
   void _watchConnectivity() {
     _connectivitySub ??= Connectivity().onConnectivityChanged.listen((results) async {
       final next = CdnHealth.normalizeResults(results);
-      if (next == CdnHealth.network) return;
-      await CdnHealth.currentNetwork();
+      // 切换瞬间系统可能先报 none/unknown，忽略这种瞬态，避免同网络无谓重连。
+      if (next == 'unknown' || next == CdnHealth.network) return;
+      CdnHealth.updateNetwork(next);
       await _reconnectForNetworkChange();
     });
   }
@@ -1954,6 +1981,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 底层播放：申请音频焦点 + 启动播放，不含 UI 副作用
   Future<void> _rawPlay() async {
+    _markPlayRequestIfPending();
     await _videoPlayerController?.play();
     audioSessionHandler?.setActive(true);
     playerStatus = PlayerStatus.playing;
