@@ -245,8 +245,9 @@ abstract final class VideoUtils {
         standardFallback ??= uri;
       }
     }
-    // 服务端下发的官方镜像都可用且签名可跨官方镜像复用；自动模式选出的
-    // 最快官方镜像即使不在本次下发列表里，也改写到它。
+    // 尝试改写到指定官方镜像（首选通常来自官方镜像备选表）。
+    // /upgcxcode/ 并不保证所有签名都能跨主机复用：v2.4.9 的原始候选保底
+    // 必须直接使用服务端原串，不能经过本函数再次改写。
     if (preferredHost != null && standardFallback != null) {
       _directedCurrentHost = preferredHost;
       return standardFallback.replace(host: preferredHost).toString();
@@ -257,7 +258,8 @@ abstract final class VideoUtils {
         continue;
       }
       final host = uri.host.toLowerCase();
-      // 只有 /upgcxcode/ 路径与签名可跨 host 复用；/v1/resource 等 PCDN 路径保持原样。
+      // 只对 /upgcxcode/ 尝试跨 host 改写，并假设备选主机接受该签名；
+      // /v1/resource 等 PCDN 路径保持原样，改写失败由播放器原始候选保底接住。
       if (!uri.path.contains('/upgcxcode/')) {
         continue;
       }

@@ -98,6 +98,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool _directedRecoveryInFlight = false;
   bool _directedRecoveryStopped = false;
   static const int _maxDirectedRecovery = 3;
+  /// 官方镜像全失败后，本次打开还可原样尝试的服务端候选组数。
+  int _directedOriginalRecoveryCount = 0;
+  List<({String video, String? audio})>? _directedOriginalFallbacks;
+  static const int _maxDirectedOriginalRecovery = 3;
 
   Player? _videoPlayerController;
   VideoController? _videoController;
@@ -1338,6 +1342,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _directedRecoveryCount = 0;
     _directedRecoveryInFlight = false;
     _directedRecoveryStopped = false;
+    _directedOriginalRecoveryCount = 0;
+    _directedOriginalFallbacks = null;
     if (dataSource is NetworkSource && VideoUtils.directedActive) {
       for (final url in [dataSource.videoSource, dataSource.audioSource]) {
         final host = url == null ? '' : (Uri.tryParse(url)?.host ?? '');
@@ -1436,6 +1442,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     bool reapplyCdn = false,
     bool forceReload = false,
     String? preferredHost,
+    ({String video, String? audio})? originalSource,
   }) async {
     if (dataSource is FileSource || isLive) {
       return;
@@ -1449,11 +1456,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                 DirectedCdn.isOfficialMirror(preferredHost)
             ? DirectedCdn.hostOf(preferredHost)
             : null;
-        if (reapplyCdn || requestedHost != null) {
+        if (reapplyCdn || requestedHost != null || originalSource != null) {
           var video = source.videoSource;
           var audio = source.audioSource;
           final videoUrls = source.videoUrls;
-          if (videoUrls != null && videoUrls.isNotEmpty) {
+          if (originalSource != null) {
+            // 官方镜像全部失败后的保底：直接使用服务端原串，不改写主机或签名。
+            // 音频为 null 表示点播本来就没有独立音频，不是遗漏。
+            video = originalSource.video;
+            audio = originalSource.audio;
+          } else if (videoUrls != null && videoUrls.isNotEmpty) {
             // 用原始列表按当前设置重新选路：手动切基础/备用/内置节点或
             // 自定义 host，都走同一套 getCdnUrl，音频也同步换源。
             video = VideoUtils.getCdnUrl(
@@ -1486,9 +1498,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             _directedRecoveryCount = 0;
             _directedAttemptedHosts.clear();
             _directedRecoveryStopped = false;
+            _directedOriginalRecoveryCount = 0;
+            _directedOriginalFallbacks = null;
           }
           _playbackDiagnostics.onRetryRequested(
-            requestedHost != null ? '定向模式：改用其他官方镜像' : '用户切换 CDN',
+            originalSource != null
+                ? '定向模式：官方镜像失败，回退服务端原始候选'
+                : requestedHost != null
+                ? '定向模式：改用其他官方镜像'
+                : '用户切换 CDN',
           );
           await ctr.open(
             _buildMedia(next, start: ctr.state.position),
@@ -1537,13 +1555,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 挑下一条与本次已用主机不同的官方镜像。优先服务端实际下发的其他
   /// 官方地址，再用兜底镜像表补足；不消耗流量做测速，也不尝试非白名单。
   String? _nextDirectedRecoveryHost(NetworkSource source) {
-    if (_directedRecoveryCount >= _maxDirectedRecovery) return null;
+    // 先把这次真正打开过的主机记为已尝试，包括最后一次失败的主机。
     for (final url in <String?>[source.videoSource, source.audioSource]) {
       final host = url == null ? null : Uri.tryParse(url)?.host;
       if (host != null && host.isNotEmpty) {
         _directedAttemptedHosts.add(host.toLowerCase());
       }
     }
+    if (_directedRecoveryCount >= _maxDirectedRecovery) return null;
     final candidates = DirectedCdn.recoveryHostsFor(
       <String>[...?source.videoUrls, ...?source.audioUrls],
       exclude: _directedAttemptedHosts,
@@ -1553,34 +1572,81 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     return candidates.first;
   }
 
+  /// 官方镜像全部打不开时，选择尚未尝试过的服务端原始候选。
+  /// 候选只在第一次进入保底阶段时确定，视频与音频始终使用同一组的原串。
+  ({String video, String? audio})? _nextDirectedOriginalSource(
+    NetworkSource source,
+  ) {
+    if (_directedOriginalFallbacks == null) {
+      final plans = DirectedCdn.originalPlaybackSources(
+        videoUrls: source.videoUrls,
+        audioUrls: source.audioUrls,
+        exclude: _directedAttemptedHosts,
+      );
+      _directedOriginalFallbacks = plans
+          .take(_maxDirectedOriginalRecovery)
+          .toList();
+    }
+    final plans = _directedOriginalFallbacks!;
+    if (_directedOriginalRecoveryCount >= plans.length) return null;
+    return plans[_directedOriginalRecoveryCount++];
+  }
+
   void _recoverDirectedPlayback() {
     if (_directedRecoveryInFlight || _directedRecoveryStopped) return;
     final source = dataSource;
     if (source is! NetworkSource) return;
-    final nextHost = _nextDirectedRecoveryHost(source);
     final diag = _playbackDiagnostics;
-    if (nextHost == null) {
-      _directedRecoveryStopped = true;
+    final nextHost = _nextDirectedRecoveryHost(source);
+    if (nextHost != null) {
+      _directedRecoveryInFlight = true;
       diag.onRecoveryDecision(
-        '定向换线停止：已尝试 $_directedRecoveryCount 次，不再原地重开',
+        '定向换线第 $_directedRecoveryCount/$_maxDirectedRecovery 次：'
+        '改用其他官方镜像 $nextHost',
       );
       SmartDialog.showToast(
-        '当前定向线路打不开，已停止重试\n可在设置关闭「B站定向流量支持」后换回普通线路',
+        '当前线路打不开，正在切换其他官方线路',
+        displayTime: const Duration(milliseconds: 800),
+      );
+      unawaited(
+        refreshPlayer(preferredHost: nextHost).whenComplete(() {
+          _directedRecoveryInFlight = false;
+        }),
+      );
+      return;
+    }
+
+    final original = _nextDirectedOriginalSource(source);
+    if (original == null) {
+      _directedRecoveryStopped = true;
+      diag.onRecoveryDecision(
+        '定向恢复停止：官方镜像已尝试 $_directedRecoveryCount 次、'
+        '服务端原始候选 $_directedOriginalRecoveryCount 次，不再原地重开',
+      );
+      SmartDialog.showToast(
+        '当前线路与服务端原始线路均打不开，已停止重试\n'
+        '可稍后再试，或在设置关闭「B站定向流量支持」后换回普通线路',
         displayTime: const Duration(milliseconds: 2500),
       );
       return;
     }
     _directedRecoveryInFlight = true;
+    final videoHost = Uri.tryParse(original.video)?.host ?? '未知';
+    final audioUrl = original.audio;
+    final audioHost = audioUrl == null
+        ? '无独立音频'
+        : Uri.tryParse(audioUrl)?.host ?? '未知';
     diag.onRecoveryDecision(
-      '定向换线第 $_directedRecoveryCount/$_maxDirectedRecovery 次：'
-      '改用其他官方镜像 $nextHost',
+      '定向回退第 $_directedOriginalRecoveryCount/'
+      '${_directedOriginalFallbacks!.length} 次：'
+      '官方镜像已全失败，原样改用服务端原始候选（视频=$videoHost 音频=$audioHost）',
     );
     SmartDialog.showToast(
-      '当前线路打不开，正在切换其他官方线路',
-      displayTime: const Duration(milliseconds: 800),
+      '官方镜像线路均打不开，正在切回服务端原始线路\n原始线路可能不计入定向流量',
+      displayTime: const Duration(milliseconds: 1200),
     );
     unawaited(
-      refreshPlayer(preferredHost: nextHost).whenComplete(() {
+      refreshPlayer(originalSource: original).whenComplete(() {
         _directedRecoveryInFlight = false;
       }),
     );

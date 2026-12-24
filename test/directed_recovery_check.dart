@@ -46,5 +46,56 @@ void main() {
   // 排除所有官方镜像时返回空，由调用方停止而不是原地重开。
   final none = DirectedCdn.recoveryHostsFor(const [], exclude: DirectedCdn.officialMirrors);
   check(none.isEmpty, '没有可换的官方主机应返回空');
-  print('PASS directed recovery check: ${smoke.length} fallback hosts');
+
+  // 线上第二份日志：原始候选全为 PCDN；四个官方镜像都 403 后，原样回退候选。
+  const rawVideo = [
+    'http://xy118x212x136x254xy.mcdn.bilivideo.cn:8080/upgcxcode/v.m4s?token=a%2Fb&x=1',
+    'https://r6iv589a.edge.mountaintoys.cn:8443/upgcxcode/v.m4s?token=v2',
+    'https://b-baaa93cg2y85fbm6d2wwavz6ydx6f.edge.mountaintoys.cn/upgcxcode/v.m4s?token=v3',
+  ];
+  const rawAudio = [
+    'http://xy58x19x174x154xy.mcdn.bilivideo.cn:8080/upgcxcode/a.m4s?token=a%2Fb&x=1',
+    'https://r6iv589a.edge.mountaintoys.cn:8443/upgcxcode/a.m4s?token=a2',
+    'https://v9e169o.edge.mountaintoys.cn/upgcxcode/a.m4s?token=a3',
+  ];
+  final originals = DirectedCdn.originalPlaybackSources(
+    videoUrls: rawVideo,
+    audioUrls: rawAudio,
+    exclude: const [ali, 'upos-sz-mirrorhwo1.bilivideo.com', 'upos-sz-mirrorcoso1.bilivideo.com', 'upos-sz-mirror08c.bilivideo.com'],
+  );
+  check(originals.length == 3, '三个原始视频/音频候选应成对保留');
+  check(originals.first.video == rawVideo.first, '视频原串必须逐字符保留，不改协议、端口、查询串');
+  check(originals.first.audio == rawAudio.first, '音频原串必须逐字符保留');
+  check(originals.every((p) => p.video.contains('/upgcxcode/') && p.audio!.contains('/upgcxcode/')), '不能改写原始候选');
+  check(originals.every((p) => !DirectedCdn.isOfficialMirror(Uri.parse(p.video).host)), 'PCDN 回退不是官方镜像换线');
+  check(originals[1].video == rawVideo[1] && originals[1].audio == rawAudio[1], '顺序应按服务端原始候选配对');
+
+  // 已实际失败的主机不能再作为保底；其他 PCDN 原始主机仍可回退。
+  final partial = DirectedCdn.originalPlaybackSources(
+    videoUrls: rawVideo,
+    audioUrls: rawAudio,
+    exclude: const ['r6iv589a.edge.mountaintoys.cn'],
+  );
+  check(partial.length == 2, '按主机名排除已尝试的原始候选');
+  check(partial.first.video == rawVideo[0] && partial.first.audio == rawAudio[0], '首组不受排除影响');
+  check(partial[1].video == rawVideo[2] && partial[1].audio == rawAudio[2], '两组都含失败主机时应整组跳过');
+
+  final noAudio = DirectedCdn.originalPlaybackSources(videoUrls: rawVideo.take(1));
+  check(noAudio.length == 1 && noAudio.first.audio == null && noAudio.first.video == rawVideo.first, '没有独立音频时保留原视频，不伪造音频');
+  final missingAudio = DirectedCdn.originalPlaybackSources(videoUrls: rawVideo, audioUrls: const []);
+  check(missingAudio.length == 3 && missingAudio.every((p) => p.audio == null), '空音频列表按视频点播处理');
+  final blockedAudio = DirectedCdn.originalPlaybackSources(videoUrls: rawVideo, audioUrls: rawAudio, exclude: const ['r6iv589a.edge.mountaintoys.cn', 'xy58x19x174x154xy.mcdn.bilivideo.cn', 'v9e169o.edge.mountaintoys.cn']);
+  check(blockedAudio.isEmpty, '需要音频却无可用原始音频时不能返回半边方案');
+  final noneOriginal = DirectedCdn.originalPlaybackSources(videoUrls: rawVideo, audioUrls: rawAudio, exclude: [...rawVideo.map(Uri.parse).map((u) => u.host), ...rawAudio.map(Uri.parse).map((u) => u.host)]);
+  check(noneOriginal.isEmpty, '全部原始主机都试过时返回空以便停止');
+  final malformed = DirectedCdn.originalPlaybackSources(videoUrls: const ['not a url', 'ftp://host/a.m4s', 'https:///a.m4s']);
+  check(malformed.isEmpty, '非 http(s) 或缺少主机的候选不进播放器');
+
+  // 数量不等时循环配对并去重；一个视频两个音频可依次测试，但不能生成重复组。
+  final uneven = DirectedCdn.originalPlaybackSources(videoUrls: rawVideo.take(1), audioUrls: rawAudio.take(2));
+  check(uneven.length == 2, '不同长度应覆盖较长一侧');
+  check(uneven[0].video == rawVideo[0] && uneven[1].video == rawVideo[0] && uneven[0].audio == rawAudio[0] && uneven[1].audio == rawAudio[1], '短侧循环时保持各自原串');
+  final repeated = DirectedCdn.originalPlaybackSources(videoUrls: rawVideo.take(2), audioUrls: rawAudio.take(1));
+  check(repeated.length == 2 && repeated[0].audio == rawAudio[0] && repeated[1].audio == rawAudio[0], '两个视频可复用唯一音频，仍需逐组测试');
+  print('PASS directed recovery check: ${smoke.length} fallback hosts, ${originals.length} original pairs');
 }
