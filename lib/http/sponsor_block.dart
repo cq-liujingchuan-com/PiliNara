@@ -2,14 +2,13 @@ import 'dart:convert';
 
 import 'package:PiliPlus/build_config.dart';
 import 'package:PiliPlus/common/constants.dart';
-import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/sponsor_block_api.dart';
 import 'package:PiliPlus/models/common/sponsor_block/post_segment_model.dart';
-import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
 import 'package:PiliPlus/models_new/sponsor_block/user_info.dart';
+import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:dio/dio.dart';
@@ -17,23 +16,8 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 
 /// https://github.com/hanydd/BilibiliSponsorBlock/wiki/API
 abstract final class SponsorBlock {
-  /// 服务器地址做规范化：补协议、去掉末尾斜杠，避免拼出 `//api` 或无效 URL
-  static String get blockServer {
-    var server = Pref.blockServer.trim();
-    if (!server.startsWith('http://') && !server.startsWith('https://')) {
-      server = 'https://$server';
-    }
-    while (server.endsWith('/')) {
-      server = server.substring(0, server.length - 1);
-    }
-    // 只剩协议（例如用户清空地址后误保存）时回退默认节点，别拼出无效 URL
-    if (server == 'http:' || server == 'https:') {
-      return HttpString.sponsorBlockBaseUrl;
-    }
-    return server;
-  }
-
-  static final options = Options(
+  static String get blockServer => Pref.blockServer;
+  static Options get options => Options(
     followRedirects: true,
     // https://github.com/hanydd/BilibiliSponsorBlock/wiki/API#1-%E5%85%AC%E7%94%A8%E5%8F%82%E6%95%B0
     headers: kDebugMode
@@ -43,6 +27,9 @@ abstract final class SponsorBlock {
             'x-ext-version': BuildConfig.versionName,
           },
     validateStatus: (status) => true,
+    // 显式指定 NoAccount，避免自定义/镜像空降服务器时附带 B 站 Cookie；
+    // 每次返回新 extra Map，防止 RetryInterceptor 写入 _rt 时共享或修改常量 Map。
+    extra: {'account': const NoAccount()},
   );
 
   static Error getErrMsg(Response res) {
@@ -93,7 +80,7 @@ abstract final class SponsorBlock {
   static Future<LoadingState<void>> voteOnSponsorTime({
     required String uuid,
     int? type,
-    SegmentType? category,
+    String? category,
   }) async {
     assert((type == null) != (category == null));
     final res = await Request().post(
@@ -101,7 +88,7 @@ abstract final class SponsorBlock {
       queryParameters: {
         'UUID': uuid,
         'type': ?type,
-        'category': ?category?.name,
+        'category': ?category,
         'userID': Pref.blockUserID,
       },
       options: options,
@@ -119,25 +106,28 @@ abstract final class SponsorBlock {
   }
 
   static Future<LoadingState<void>> uptimeStatus() async {
-    final res = await Request().get(
-      _api(SponsorBlockApi.uptimeStatus),
+    final readyRes = await Request().get(
+      _api(SponsorBlockApi.ready),
       options: options,
     );
-    // /api/status/uptime 返回的是运行秒数：有的服务端用 text/plain 返回字符串，
-    // 有的返回 application/json 的数字，dio 会解析成 num（double/int），两种都要认。
-    // 之前只接受 String，导致 JSON 数字被误判为「错误」。
-    if (res.statusCode == 200) {
-      final data = res.data;
-      final ok = switch (data) {
-        num value => value.isFinite && !value.isNaN,
-        String value => Utils.isStringNumeric(value.trim()),
-        _ => false,
-      };
-      if (ok) {
+    final readyCode = readyRes.statusCode;
+    if (readyCode != null && readyCode >= 200 && readyCode < 300) {
+      return const Success(null);
+    }
+    if (readyCode == 404) {
+      final res = await Request().get(
+        _api(SponsorBlockApi.uptimeStatus),
+        options: options,
+      );
+      if (res.statusCode == 200 &&
+          (res.data is num ||
+              (res.data is String &&
+                  Utils.isStringNumeric((res.data as String).trim())))) {
         return const Success(null);
       }
+      return getErrMsg(res);
     }
-    return getErrMsg(res);
+    return getErrMsg(readyRes);
   }
 
   static Future<LoadingState<UserInfo>> userInfo(
@@ -178,7 +168,7 @@ abstract final class SponsorBlock {
             .map(
               (item) => {
                 'segment': [item.segment.first, item.segment.second],
-                'category': item.category.name,
+                'category': item.wireCategory,
                 'actionType': item.actionType.name,
               },
             )

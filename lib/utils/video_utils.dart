@@ -59,6 +59,7 @@ abstract final class VideoUtils {
     '.bilivideo.cn',
     '.acgvideo.com',
     '.akamaized.net',
+    '.edge.mountaintoys.cn',
   ];
 
   // host 首段为 API/上报类前缀的域名不参与自定义节点替换
@@ -119,165 +120,47 @@ abstract final class VideoUtils {
     return CdnNodeStore.labelOf(host) ?? '自定义：$host';
   }
 
-  /// 切换定向流量模式；开启时刷新网络类型监听，关闭后恢复原有 CDN 设置。
-  static void setDirectedTraffic(bool value) {
-    directedTraffic = value;
-    _directedCurrentHost = null;
-    if (value) {
-      CdnNodeStore.load();
-      initDirectedTraffic();
-    } else {
-      directedOnMobile = false;
-      _directedNetSub?.cancel();
-      _directedNetSub = null;
+  /// 播放器打开链接失败时的提示文案与展示时长
+  static (String message, Duration displayTime) openFailureHint() {
+    final customHost = customCDNUrl;
+    if (customHost != null) {
+      return (
+        '视频链接打开失败，重试中\n当前自定义CDN节点：$customHost，持续失败可尝试更换或清除',
+        const Duration(milliseconds: 3000),
+      );
     }
+    if (cdnService != CDNService.baseUrl) {
+      return (
+        '视频链接打开失败，重试中\n当前CDN：${cdnService.desc}，持续失败可尝试切换',
+        const Duration(milliseconds: 3000),
+      );
+    }
+    return ('视频链接打开失败，重试中', const Duration(milliseconds: 500));
   }
 
-  static bool _isMobileNetwork(List<ConnectivityResult> result) =>
-      result.contains(ConnectivityResult.mobile) &&
-      !result.contains(ConnectivityResult.wifi);
+  /// 替换 CDN host 时统一规范为 HTTPS 默认端口，清除 MCDN/PCDN 携带的非标端口与 http 协议
+  static String _replaceCdnHost(Uri uri, String host) =>
+      uri.replace(scheme: 'https', host: host, port: 443).toString();
 
-  /// 应用启动时调用：若定向模式已开启，刷新并监听当前网络类型。
-  static void initDirectedTraffic() {
-    if (!directedTraffic) {
-      return;
-    }
-    unawaited(_refreshDirectedNetwork());
-    _directedNetSub ??= Connectivity().onConnectivityChanged.listen((result) {
-      directedOnMobile = _isMobileNetwork(result);
-    });
-  }
-
-  static Future<void> _refreshDirectedNetwork() async {
-    try {
-      final result = await Connectivity().checkConnectivity();
-      directedOnMobile = _isMobileNetwork(result);
-    } catch (_) {
-      // 平台不支持或测试环境：保守视为非移动数据，不接管选路。
-      directedOnMobile = false;
-    }
-  }
-
-  /// 供自动 CDN 在网络切换后立即刷新网络类型，避免沿用旧网络的判定。
-  static Future<void> refreshNetworkType() => _refreshDirectedNetwork();
-
-  /// 把已经取好的点播地址换到另一条 CDN：只改写可跨 host 复用的
-  /// /upgcxcode/ 路径，签名、查询串与码率路径原样保留，端口统一回落 443。
-  /// 不可移植的路径（如 /v1/resource）或非媒体地址原样返回。
-  static String? switchCdnHost(String? url, String host) {
-    if (url == null || url.isEmpty) {
-      return url;
-    }
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.host.isEmpty || host.isEmpty) {
-      return url;
-    }
-    if (uri.host == host &&
-        uri.scheme == 'https' &&
-        (!uri.hasPort || uri.port == 443)) {
-      return url;
-    }
-    // PCDN 的 /v1/resource/upgcxcode/... 虽含同一段字样，但路径与端口
-    // 绑定边缘节点，不能搬到大盘镜像；只有以 /upgcxcode/ 开头的才可移植。
+  /// 仅允许标准 /upgcxcode/ 根路径且 uparams 声明参数完整的链接换到 UPOS；
+  /// /v1/resource/upgcxcode/... 等 MCDN 边缘专用路径或缺失签名参数（如 trid）
+  /// 换到 UPOS 必触发 403。
+  static bool _canReplaceAsUpos(Uri uri) {
     if (!uri.path.startsWith('/upgcxcode/')) {
-      return url;
+      return false;
     }
-    return uri.replace(scheme: 'https', host: host, port: 443).toString();
-  }
-
-  /// 为自动测速生成某个节点可直接下载的地址：优先取服务端下发的可跨 host
-  /// 复用 /upgcxcode/ 路径改写；Akamai 使用自己的签名地址，不参与改写。
-  static String? urlForHost(Iterable<String> urls, String host) {
-    if (host.isEmpty) {
-      return null;
-    }
-    for (final url in urls) {
-      final uri = Uri.tryParse(url);
-      if (uri == null || uri.host.isEmpty) {
-        continue;
-      }
-      if (uri.host == host &&
-          uri.scheme == 'https' &&
-          (!uri.hasPort || uri.port == 443)) {
-        return url;
-      }
-      if (host == CDNService.akamai.host) {
-        continue;
-      }
-      if (!uri.path.startsWith('/upgcxcode/') ||
-          !_isReplaceableMediaHost(uri.host)) {
-        continue;
-      }
-      return switchCdnHost(url, host);
-    }
-    return null;
-  }
-
-  /// 定向模式取址：
-  /// 1. 优先保留服务端下发的官方镜像且非 PCDN 地址（https 443、/upgcxcode/、os 非 mcdn）；
-  /// 2. 否则把可跨 host 复用的 /upgcxcode/ PCDN 地址改写到官方镜像并回落 443；
-  /// 3. 都不可用时保留服务端原始首条地址，绝不落到 `-cu-` 自建节点。
-  static String _pickDirectedUrl(
-    Iterable<String> urls, {
-    String? preferredHost,
-  }) {
-    final list = urls.toList();
-    if (list.isEmpty) {
-      _directedCurrentHost = null;
-      return '';
-    }
-    Uri? standardFallback;
-    for (final url in list) {
-      final uri = Uri.tryParse(url);
-      if (uri == null || uri.host.isEmpty) {
-        continue;
-      }
-      final port = uri.hasPort ? uri.port : 443;
-      if (DirectedCdn.isOfficialMirror(uri.host) &&
-          uri.scheme == 'https' &&
-          port == 443 &&
-          uri.path.contains('/upgcxcode/') &&
-          uri.queryParameters['os'] != 'mcdn') {
-        if (preferredHost == null || uri.host == preferredHost) {
-          _directedCurrentHost = uri.host;
-          return url;
+    final uparams = uri.queryParameters['uparams'];
+    if (uparams != null && uparams.isNotEmpty) {
+      for (final rawKey in uparams.split(',')) {
+        final key = rawKey.trim();
+        if (key.isEmpty) continue;
+        final value = uri.queryParameters[key];
+        if (value == null || value.isEmpty) {
+          return false;
         }
-        standardFallback ??= uri;
       }
     }
-    // 尝试改写到指定官方镜像（首选通常来自官方镜像备选表）。
-    // /upgcxcode/ 并不保证所有签名都能跨主机复用：v2.4.9 的原始候选保底
-    // 必须直接使用服务端原串，不能经过本函数再次改写。
-    if (preferredHost != null && standardFallback != null) {
-      _directedCurrentHost = preferredHost;
-      return standardFallback.replace(host: preferredHost).toString();
-    }
-    for (final url in list) {
-      final uri = Uri.tryParse(url);
-      if (uri == null || uri.host.isEmpty) {
-        continue;
-      }
-      final host = uri.host.toLowerCase();
-      // 只对 /upgcxcode/ 尝试跨 host 改写，并假设备选主机接受该签名；
-      // /v1/resource 等 PCDN 路径保持原样，改写失败由播放器原始候选保底接住。
-      if (!uri.path.contains('/upgcxcode/')) {
-        continue;
-      }
-      if (!_isReplaceableMediaHost(host) && !_mirrorRegex.hasMatch(url)) {
-        continue;
-      }
-      final target =
-          preferredHost ??
-          (DirectedCdn.isOfficialMirror(host)
-              ? host
-              : DirectedCdn.fallbackMirror);
-      _directedCurrentHost = target;
-      return uri.replace(scheme: 'https', host: target, port: 443).toString();
-    }
-    final first = list.first;
-    final host = Uri.tryParse(first)?.host;
-    _directedCurrentHost = (host == null || host.isEmpty) ? null : host;
-    return first;
+    return true;
   }
 
   /// [customHost] 显式指定自定义节点（节点测速用）；未传时按 [applyCustomCDN]
@@ -290,52 +173,20 @@ abstract final class VideoUtils {
     bool isAudio = false,
     String? preferredHost,
   }) {
-    final isDirectedCall =
-        directedActive &&
-        applyCustomCDN &&
-        customHost == null &&
-        defaultCDNService == null;
-    if (isDirectedCall) {
-      // 定向模式接管点播/音频/下载：忽略手动 CDN 与音频例外，但采用自动
-      // CDN 在官方镜像里测出的最快节点（仅限官方镜像，守住免流范围）。
-      final autoHost = autoCDN ? autoCdnHost : null;
-      final automaticPreferred =
-          autoHost != null && DirectedCdn.isOfficialMirror(autoHost)
-          ? DirectedCdn.hostOf(autoHost)
-          : null;
-      // 播放器换线时显式传入官方镜像；只接受官方白名单，不能借此把定向
-      // 流量改写到自建节点或非白名单主机。
-      final requested = preferredHost == null
-          ? null
-          : DirectedCdn.hostOf(preferredHost);
-      final preferred = requested != null && DirectedCdn.isOfficialMirror(requested)
-          ? requested
-          : automaticPreferred;
-      return _pickDirectedUrl(urls, preferredHost: preferred);
-    } else {
-      defaultCDNService ??= cdnService;
-      if (customHost == null && applyCustomCDN) {
-        if (autoCDN) {
-          // 旧版本可能存过海外/香港节点，自动选路不再使用。
-          final host = autoCdnHost;
-          if (host != null && !CdnNodeStore.isOverseasHost(host)) {
-            customHost = host;
-          }
-        } else {
-          customHost = customCDNUrl;
-        }
-      }
-      if (isAudio && disableAudioCDN) {
-        customHost = null;
-      }
+    defaultCDNService ??= cdnService;
+    customHost ??= applyCustomCDN ? customCDNUrl : null;
+    final skipAudioCdn = isAudio && disableAudioCDN;
+    if (skipAudioCdn) {
+      customHost = null;
     }
 
     if (customHost == null && defaultCDNService == CDNService.baseUrl) {
       return urls.first;
     }
 
-    if (defaultCDNService == CDNService.akamai &&
-        !(isAudio && disableAudioCDN)) {
+    if (customHost == null &&
+        defaultCDNService == CDNService.akamai &&
+        !skipAudioCdn) {
       // Akamai URLs have their own signature (e.g. hdnts). Replacing another
       // CDN's host preserves the wrong signature and results in HTTP 403.
       // Keep the API-provided URL intact, including its encoded query string.
@@ -346,6 +197,7 @@ abstract final class VideoUtils {
     }
 
     String? mcdnTf;
+    String? mcdnMirror;
     String? mcdnUpgcxcode;
 
     String last = '';
@@ -355,27 +207,32 @@ abstract final class VideoUtils {
         final uri = Uri.parse(url);
         if (uri.queryParameters['os'] == 'mcdn') {
           // upos-sz-mirrorcoso1.bilivideo.com os=mcdn
-          mcdnUpgcxcode = url;
+          if (_canReplaceAsUpos(uri)) {
+            mcdnMirror ??= url;
+          }
+          continue;
         } else {
           if (customHost != null) {
-            return uri.replace(host: customHost).toString();
+            return _replaceCdnHost(uri, customHost);
           }
-          if (defaultCDNService == CDNService.backupUrl ||
-              (isAudio && disableAudioCDN)) {
+          if (defaultCDNService == CDNService.backupUrl || skipAudioCdn) {
             return url;
           }
-          return uri.replace(host: defaultCDNService.host).toString();
+          return _replaceCdnHost(uri, defaultCDNService.host!);
         }
       }
 
       if (_mCdnTfRegex.hasMatch(url)) {
-        mcdnTf = url;
+        mcdnTf ??= url;
         continue;
       }
 
-      // upos-\w*-302.* & bcache & mcdn host but upgcxcode path
+      // upos-\w*-302.* & bcache & mcdn host with standard /upgcxcode/ path
       if (url.contains('/upgcxcode/')) {
-        mcdnUpgcxcode = url;
+        final uri = Uri.tryParse(url);
+        if (uri != null && _canReplaceAsUpos(uri)) {
+          mcdnUpgcxcode ??= url;
+        }
         continue;
       }
 
@@ -396,18 +253,19 @@ abstract final class VideoUtils {
       }
     }
 
-    if (mcdnUpgcxcode != null) {
-      final uri = Uri.parse(mcdnUpgcxcode);
+    final fallbackUpgcxcode = mcdnMirror ?? mcdnUpgcxcode;
+    if (fallbackUpgcxcode != null) {
+      if (skipAudioCdn) {
+        return fallbackUpgcxcode;
+      }
+      final uri = Uri.parse(fallbackUpgcxcode);
       if (customHost != null && _isReplaceableMediaHost(uri.host)) {
-        return uri.replace(host: customHost).toString();
+        return _replaceCdnHost(uri, customHost);
       }
-      // 定向模式不能落回阿里云兜底；无法替换的原始地址原样保留。
-      if (isDirectedCall) {
-        return mcdnUpgcxcode;
-      }
-      return uri
-          .replace(host: defaultCDNService.host ?? CDNService.ali.host)
-          .toString();
+      return _replaceCdnHost(
+        uri,
+        defaultCDNService.host ?? CDNService.ali.host!,
+      );
     }
     return mcdnTf == null
         ? last
