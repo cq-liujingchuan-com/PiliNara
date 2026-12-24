@@ -31,20 +31,6 @@ enum CDNService {
   final String? host;
 
   const CDNService(this.desc, [this.host]);
-
-  /// 明确位于境外的节点：Akamai 海外、各云厂商的 ov 节点、香港 B 站节点，
-  /// 以及上游节点表归入「海外」的 08h。境内用户直连这些节点通常慢且抖动大，
-  /// 不参与自动择优，也不再出现在手动/节点测速列表里。
-  bool get overseas => switch (this) {
-    akamai || aliov || cosov || hwov || hk_bcache || hw_08h => true,
-    _ => false,
-  };
-
-  /// 只保留境内节点（不含 baseUrl/backupUrl 这两个非固定 host 的选项）。
-  static List<CDNService> get domestic => [
-    for (final service in values)
-      if (service.host != null && !service.overseas) service,
-  ];
 }
 
 // from https://rec.danmuji.org/dev/cdn-info/

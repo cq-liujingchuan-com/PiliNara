@@ -37,17 +37,23 @@ List<SettingsModel> get videoSettings => [
     setKey: SettingBoxKey.p1080,
     defaultVal: true,
   ),
-  SwitchModel(
+  NormalModel(
     title: 'B站定向流量支持',
-    subtitle: '仅移动数据下生效（WiFi 不接管）；优先使用 B 站官方云镜像，避开 PCDN/自建节点；实际是否免流以运营商计费为准。',
+    subtitle: '若套餐含B站定向流量，则会自动使用。可查阅运营商的流量记录确认。',
     leading: const Icon(Icons.perm_data_setting_outlined),
-    setKey: SettingBoxKey.directedTraffic,
-    onChanged: (value) {
-      VideoUtils.setDirectedTraffic(value);
-      SmartDialog.showToast(
-        value ? '已开启定向流量模式（仅移动数据生效），重新加载视频后生效' : '已关闭定向流量模式，恢复原有 CDN 设置',
-      );
-    },
+    getTrailing: (theme) => IgnorePointer(
+      child: Transform.scale(
+        scale: 0.8,
+        alignment: Alignment.centerRight,
+        child: Switch(
+          value: true,
+          onChanged: (_) {},
+          thumbIcon: WidgetStateProperty.all(
+            const Icon(Icons.lock_outline_rounded),
+          ),
+        ),
+      ),
+    ),
   ),
   NormalModel(
     title: 'CDN 设置',
@@ -59,10 +65,15 @@ List<SettingsModel> get videoSettings => [
   NormalModel(
     title: '直播 CDN 设置',
     leading: const Icon(MdiIcons.cloudPlusOutline),
-    getSubtitle: () => VideoUtils.directedTraffic
-        ? '当前使用：定向流量（按线路优先级选择）'
-        : '当前使用：${Pref.liveCdnUrl ?? "默认"}',
+    getSubtitle: () => '当前使用：${Pref.liveCdnUrl ?? "默认"}',
     onTap: _showLiveCDNDialog,
+  ),
+  const SwitchModel(
+    title: 'CDN 测速',
+    leading: Icon(Icons.speed),
+    subtitle: '测速通过模拟加载视频实现，注意流量消耗，结果仅供参考',
+    setKey: SettingBoxKey.cdnSpeedTest,
+    defaultVal: true,
   ),
   SwitchModel(
     title: '音频不跟随 CDN 设置',
@@ -220,10 +231,6 @@ List<SettingsModel> get videoSettings => [
 ];
 
 Future<void> _showCDNDialog(BuildContext context, VoidCallback setState) async {
-  if (VideoUtils.directedTraffic) {
-    SmartDialog.showToast('定向流量模式已开启，关闭后才能修改 CDN 设置');
-    return;
-  }
   final res = await showDialog<CdnSelectResult>(
     context: context,
     builder: (context) => const CdnSelectDialog(),
@@ -238,10 +245,6 @@ Future<void> _showLiveCDNDialog(
   BuildContext context,
   VoidCallback setState,
 ) async {
-  if (VideoUtils.directedTraffic) {
-    SmartDialog.showToast('定向流量模式已开启，关闭后才能修改直播 CDN 设置');
-    return;
-  }
   String host = Pref.liveCdnUrl ?? '';
   String? res = await showDialog<String>(
     context: context,

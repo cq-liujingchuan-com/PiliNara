@@ -53,42 +53,6 @@ void main() {
         null,
       );
     });
-
-    test('drops overseas regions and hosts, keeps domestic ones', () {
-      expect(
-        CdnNodeStore.isOverseasHost('upos-sz-mirroraliov.bilivideo.com'),
-        true,
-      );
-      expect(
-        CdnNodeStore.isOverseasHost('upos-hz-mirrorakam.akamaized.net'),
-        true,
-      );
-      expect(CdnNodeStore.isOverseasHost('cn-hk-eq-01-01.bilivideo.com'), true);
-      expect(
-        CdnNodeStore.isOverseasHost('d1--ov-gotcha01.bilivideo.com'),
-        true,
-      );
-      expect(
-        CdnNodeStore.isOverseasHost('upos-sz-mirrorcos.bilivideo.com'),
-        false,
-      );
-      final parsed = CdnNodeStore.parseNodes({
-        '海外': ['upos-sz-mirrorcosov.bilivideo.com'],
-        '香港': ['cn-hk-eq-01-01.bilivideo.com'],
-        '外建': [
-          'd1--ov-gotcha01.bilivideo.com',
-          'd1--cn-gotcha04b.bilivideo.com',
-        ],
-        '广东': [
-          'upos-sz-mirrorcf1ov.bilivideo.com',
-          'upos-sz-mirrorcos.bilivideo.com',
-        ],
-      });
-      expect(parsed, {
-        '外建': ['d1--cn-gotcha04b.bilivideo.com'],
-        '广东': ['upos-sz-mirrorcos.bilivideo.com'],
-      });
-    });
   });
 
   group('labels', () {

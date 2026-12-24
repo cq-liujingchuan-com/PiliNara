@@ -10,8 +10,6 @@
 include: package:flutter_lints/flutter.yaml
 
 analyzer:
-  errors:
-    package_names: ignore
   exclude:
     - lib/grpc/bilibili/**
     - lib/**/*.g.dart

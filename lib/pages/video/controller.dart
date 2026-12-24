@@ -182,9 +182,6 @@ class VideoDetailController extends GetxController
   late VideoItem firstVideo;
   String? videoUrl;
   String? audioUrl;
-  /// 当前点播源的服务端原始候选地址；手动/自动换 CDN 时据此重新取址。
-  List<String>? _videoPlayUrls;
-  List<String>? _audioPlayUrls;
   Duration? defaultST;
   PlaybackResume _playbackResume = PlaybackResume();
   Future<LoadingState<PlayInfoData>>? _playInfoFuture;
@@ -1012,8 +1009,7 @@ class VideoDetailController extends GetxController
       ..buffered.value = 0;
 
     firstVideo = findVideoByQa(currentVideoQa.code, setCodecs: true);
-    _videoPlayUrls = List<String>.of(firstVideo.playUrls);
-    videoUrl = VideoUtils.getCdnUrl(_videoPlayUrls!);
+    videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
 
     /// 根据currentAudioQa 重新设置audioUrl
     if (currentAudioQa != null) {
@@ -1021,8 +1017,7 @@ class VideoDetailController extends GetxController
         (i) => i.id == currentAudioQa!.code,
         orElse: () => data.dash!.audio!.first,
       );
-      _audioPlayUrls = List<String>.of(firstAudio.playUrls);
-      audioUrl = VideoUtils.getCdnUrl(_audioPlayUrls!, isAudio: true);
+      audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
     }
 
     playerInit();
@@ -1077,8 +1072,6 @@ class VideoDetailController extends GetxController
           : NetworkSource(
               videoSource: videoUrl!,
               audioSource: audioUrl,
-              videoUrls: _videoPlayUrls,
-              audioUrls: _audioPlayUrls,
             ),
       seekTo: seek,
       playbackResume: _playbackResume,
@@ -1340,14 +1333,11 @@ class VideoDetailController extends GetxController
               sb.write('%${video.length}%$video,length=${i.length! / 1000};');
             }
             videoUrl = sb.toString();
-            _videoPlayUrls = null;
           } else {
-            _videoPlayUrls = List<String>.of(durl.single.playUrls);
-            videoUrl = VideoUtils.getCdnUrl(_videoPlayUrls!);
+            videoUrl = VideoUtils.getCdnUrl(durl.single.playUrls);
           }
 
           audioUrl = '';
-          _audioPlayUrls = null;
 
           // 实际为FLV/MP4格式，但已被淘汰，这里仅做兜底处理
           final videoQuality = VideoQuality.fromFormat(
@@ -1412,8 +1402,7 @@ class VideoDetailController extends GetxController
       currentDecodeFormats = targetDecode;
       currentVideoQa.value = VideoQuality.fromCode(targetQuality);
       _setVideoHeight();
-      _videoPlayUrls = List<String>.of(firstVideo.playUrls);
-      videoUrl = VideoUtils.getCdnUrl(_videoPlayUrls!);
+      videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
 
       AudioItem? firstAudio;
       final audioList = dash.audio;
@@ -1422,12 +1411,10 @@ class VideoDetailController extends GetxController
           audioList,
           plPlayerController.cacheAudioQa,
         );
-        _audioPlayUrls = List<String>.of(firstAudio.playUrls);
-        audioUrl = VideoUtils.getCdnUrl(_audioPlayUrls!, isAudio: true);
+        audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
         currentAudioQa = AudioQuality.fromCode(firstAudio.id);
       } else {
         audioUrl = '';
-        _audioPlayUrls = null;
       }
       if (reinitializePlayer) {
         await initPlayerIfNeeded(autoFullScreenFlag);

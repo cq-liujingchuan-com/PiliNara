@@ -529,8 +529,6 @@ class VerticalFeedController extends GetxController {
       NetworkSource(
         videoSource: VideoUtils.getCdnUrl(target.playUrls),
         audioSource: audioUrl,
-        videoUrls: List<String>.of(target.playUrls),
-        audioUrls: audioUrls,
       ),
       autoplay: true,
       duration: data.timeLength == null

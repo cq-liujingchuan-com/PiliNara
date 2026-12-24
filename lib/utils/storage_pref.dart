@@ -531,12 +531,7 @@ abstract final class Pref {
 
   static CDNService get defaultCDNService {
     if (_setting.get(SettingBoxKey.CDNService) case final String cdnName) {
-      final service = CDNService.values.byName(cdnName);
-      // 旧版本可能保存过海外/香港节点：升级后不再沿用，回退到服务端原始顺序。
-      if (service.overseas) {
-        return CDNService.backupUrl;
-      }
-      return service;
+      return CDNService.values.byName(cdnName);
     }
     return CDNService.backupUrl;
   }
@@ -800,22 +795,8 @@ abstract final class Pref {
   static bool get continuePlayingPart =>
       _setting.get(SettingBoxKey.continuePlayingPart, defaultValue: true);
 
-  // v2.4.6：实验性测速与代理加速整体停用。即使旧版本持久化过 true，
-  // 这些读取口也只返回关闭，避免升级后旧偏好重新激活耗流链路。
-  static bool get cdnSpeedTest => false;
-
-  static bool get autoCDN => false;
-
-  static String? get autoCdnHost {
-    final value = _setting.get(SettingBoxKey.autoCdnHost);
-    return value is String && value.isNotEmpty ? value : null;
-  }
-
-  static bool get cdnAccel => false;
-
-  /// 定向流量模式：优先联通线路，其次主流云厂商，最后海外/移动兜底
-  static bool get directedTraffic =>
-      _setting.get(SettingBoxKey.directedTraffic, defaultValue: false);
+  static bool get cdnSpeedTest =>
+      _setting.get(SettingBoxKey.cdnSpeedTest, defaultValue: true);
 
   static bool get autoUpdate =>
       _setting.get(SettingBoxKey.autoUpdate, defaultValue: true);
@@ -823,12 +804,12 @@ abstract final class Pref {
   static bool get preReleaseUpdate =>
       _setting.get(SettingBoxKey.preReleaseUpdate, defaultValue: false);
 
+  static String get skipVersion =>
+      _setting.get(SettingBoxKey.skipVersion, defaultValue: '');
+
   /// 更新走国内镜像：检查更新失败、附件下载慢时经 gh-proxy 一类服务中转
   static bool get updateMirror =>
       _setting.get(SettingBoxKey.updateMirror, defaultValue: true);
-
-  static String get skipVersion =>
-      _setting.get(SettingBoxKey.skipVersion, defaultValue: '');
 
   static bool get horizontalPreview =>
       _setting.get(SettingBoxKey.horizontalPreview, defaultValue: false);

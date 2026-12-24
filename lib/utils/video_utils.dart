@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/common/video/video_decode_type.dart';
@@ -7,42 +5,15 @@ import 'package:PiliPlus/models/video/play/url.dart'
     show AudioItem, VideoItem, FormatItem;
 import 'package:PiliPlus/models_new/live/live_room_play_info/codec.dart';
 import 'package:PiliPlus/utils/cdn_node_store.dart';
-import 'package:PiliPlus/utils/directed_cdn.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:flutter/foundation.dart'
-    show kDebugMode, debugPrint, visibleForTesting;
+import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 
 abstract final class VideoUtils {
   static CDNService cdnService = Pref.defaultCDNService;
   static String? customCDNUrl = Pref.customCDNUrl;
-
-  /// 自动 CDN：开启后由卡顿测速选中节点，优先于自定义节点
-  /// v2.4.6：自动测速已停用；保留只读字段供手动选路代码兼容。
-  static bool autoCDN = false;
-  static String? autoCdnHost = Pref.autoCdnHost;
   static String? liveCdnUrl = Pref.liveCdnUrl;
   static bool disableAudioCDN = Pref.disableAudioCDN;
-
-  /// 定向流量模式：开启后仅在移动数据下接管点播/音频/直播/下载的选路，
-  /// 优先使用 B 站官方云镜像，避开 PCDN 与不可靠的自建边缘节点。
-  static bool directedTraffic = Pref.directedTraffic;
-
-  /// 当前是否处于移动数据，由 [initDirectedTraffic] 订阅系统网络类型维护。
-  static bool directedOnMobile = false;
-
-  /// 测试注入网络类型；null 表示读取 [directedOnMobile]。
-  @visibleForTesting
-  static bool? debugDirectedMobile;
-
-  static StreamSubscription<List<ConnectivityResult>>? _directedNetSub;
-  static String? _directedCurrentHost;
-
-  /// 定向模式此刻是否生效：开关打开且处于移动数据。WiFi 下免流不适用，
-  /// 不接管选路，沿用用户原有 CDN 设置。
-  static bool get directedActive =>
-      directedTraffic && (debugDirectedMobile ?? directedOnMobile);
 
   static const _proxyTf = 'proxy-tf-all-ws.bilivideo.com';
 
@@ -63,7 +34,7 @@ abstract final class VideoUtils {
   ];
 
   // host 首段为 API/上报类前缀的域名不参与自定义节点替换
-  static final _blockedHostPrefix = RegExp(r'^(?:bvc|data|pbp|api)[\w-]*\.');
+  static final _blockedHostPrefix = RegExp(r'^(?:bvc|data|pbp|api)\w*\.');
 
   static bool _isReplaceableMediaHost(String host) {
     final lower = host.toLowerCase();
@@ -98,21 +69,6 @@ abstract final class VideoUtils {
 
   /// 当前生效 CDN 的展示文本：自定义节点优先反查节点表标注地区运营商
   static String effectiveCdnDesc() {
-    if (directedTraffic) {
-      if (!directedActive) {
-        return '定向流量待命（仅移动数据生效，WiFi 沿用原 CDN 设置）';
-      }
-      final host = _directedCurrentHost;
-      return host == null
-          ? '定向流量（移动数据·官方镜像）'
-          : '定向流量：${CdnNodeStore.labelOf(host) ?? host}';
-    }
-    if (autoCDN) {
-      final autoHost = autoCdnHost;
-      return autoHost == null
-          ? '自动（启动/卡顿时测速）'
-          : '自动：${CdnNodeStore.labelOf(autoHost) ?? autoHost}';
-    }
     final host = customCDNUrl;
     if (host == null) {
       return cdnService.desc;
@@ -171,7 +127,6 @@ abstract final class VideoUtils {
     String? customHost,
     bool applyCustomCDN = true,
     bool isAudio = false,
-    String? preferredHost,
   }) {
     defaultCDNService ??= cdnService;
     customHost ??= applyCustomCDN ? customCDNUrl : null;
@@ -240,7 +195,7 @@ abstract final class VideoUtils {
       if (url.contains('szbdyd.com')) {
         final uri = Uri.parse(url);
         final hostname =
-            (isDirectedCall ? customHost : uri.queryParameters['xy_usource']) ??
+            uri.queryParameters['xy_usource'] ??
             customHost ??
             defaultCDNService.host;
         return uri
@@ -278,11 +233,6 @@ abstract final class VideoUtils {
 
   static String getLiveCdnUrl(CodecItem e, {int index = 0}) {
     final urlInfo = e.urlInfo.getOrFirst(index);
-    if (directedActive) {
-      // 定向模式忽略手填直播 CDN，直接用服务端按当前网络调度的首个 host+extra；
-      // 不再按 `-cu-` 线路重排，避免选中不可达的自建节点。
-      return urlInfo.host + e.baseUrl + urlInfo.extra;
-    }
     return (liveCdnUrl ?? urlInfo.host) + e.baseUrl + urlInfo.extra;
   }
 

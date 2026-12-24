@@ -30,7 +30,6 @@ import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/speed_lock_hint.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
-import 'package:PiliPlus/plugin/pl_player/playback_diagnostics.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/services/live_pip_overlay_service.dart';
@@ -42,7 +41,6 @@ import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/asset_utils.dart';
 import 'package:PiliPlus/utils/desktop/window_controller.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
-import 'package:PiliPlus/utils/directed_cdn.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/extension/box_ext.dart';
 import 'package:PiliPlus/utils/extension/native_geometry_ext.dart';
@@ -86,23 +84,6 @@ typedef PlayerInitCallback = Future<void> Function();
 typedef PlayOwner = ({String tag, Type? type});
 
 class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
-  /// 真机排查用的旁路记录，不参与选路；经应用日志页落盘。
-  final PlaybackDiagnostics _playbackDiagnostics = PlaybackDiagnostics(
-    write: Utils.reportError,
-  );
-
-  /// 定向模式下已经尝试过的实际主机，以及本次打开已换线次数。
-  /// 重开必须换另一家官方镜像；同一主机上原地刷新不能解决 HTTP 403。
-  final Set<String> _directedAttemptedHosts = {};
-  int _directedRecoveryCount = 0;
-  bool _directedRecoveryInFlight = false;
-  bool _directedRecoveryStopped = false;
-  static const int _maxDirectedRecovery = 3;
-  /// 官方镜像全失败后，本次打开还可原样尝试的服务端候选组数。
-  int _directedOriginalRecoveryCount = 0;
-  List<({String video, String? audio})>? _directedOriginalFallbacks;
-  static const int _maxDirectedOriginalRecovery = 3;
-
   Player? _videoPlayerController;
   VideoController? _videoController;
 
@@ -132,10 +113,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   int durationInMilliseconds = 0;
 
   void updateDuration(Duration value) {
-    final seconds = value.inSeconds;
-    if (duration.value != seconds) {
-      duration.value = seconds;
-    }
+    duration.value = value.inSeconds;
     durationInMilliseconds = value.inMilliseconds;
   }
 
@@ -180,7 +158,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   late final Rx<FullscreenLayout> fullscreenLayout = Pref.fullscreenLayout.obs;
   bool editingFullscreenLayout = false;
 
-  bool get usesFullscreenLayout => isFullScreen.value && !isLive && !isPipMode;
+  bool get usesFullscreenLayout =>
+      isFullScreen.value && !isLive && !isPipMode;
 
   Future<void> saveFullscreenLayout(FullscreenLayout layout) async {
     await Pref.saveFullscreenLayout(layout);
@@ -218,8 +197,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   late final tryLook = !Accounts.get(AccountType.video).isLogin && Pref.p1080;
 
   late DataSource dataSource;
-  int? _rotate;
-  Volume? _audioVolume;
 
   Timer? _timer;
 
@@ -233,7 +210,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     required String bvid,
     required int cid,
   }) =>
-      dataStatus.value == DataStatus.loaded && _bvid == bvid && this.cid == cid;
+      dataStatus.value == DataStatus.loaded &&
+      _bvid == bvid &&
+      this.cid == cid;
 
   /// 是否仍指向指定视频源（不要求 DataStatus.loaded，用于停播/抢占守卫，
   /// 避免加载或缓冲切换期间漏暂停旧视频）。
@@ -612,7 +591,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       (tempPlayerConf ? 0 : Pref.videoSaturation).obs;
   late final RxInt videoGamma = (tempPlayerConf ? 0 : Pref.videoGamma).obs;
   late final RxInt videoHue = (tempPlayerConf ? 0 : Pref.videoHue).obs;
-  late final RxInt audioDelayMs = (tempPlayerConf ? 0 : Pref.audioDelayMs).obs;
+  late final RxInt audioDelayMs =
+      (tempPlayerConf ? 0 : Pref.audioDelayMs).obs;
   Timer? _videoPictureSaveTimer;
 
   late int? cacheVideoQa = PlatformUtils.isMobile || Platform.isLinux
@@ -955,13 +935,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     resetAllVideoPictureParameters(persist: false);
   }
 
-  int _normalizeVideoPictureParameter(num value) => value
-      .round()
-      .clamp(
+  int _normalizeVideoPictureParameter(num value) =>
+      value.round().clamp(
         videoPictureParameterMin,
         videoPictureParameterMax,
-      )
-      .toInt();
+      ).toInt();
 
   RxInt? _videoPictureParameterState(String property) => switch (property) {
     'brightness' => videoBrightness,
@@ -1152,8 +1130,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       _epid = epid;
       _seasonId = seasonId;
       _pgcType = pgcType;
-      _rotate = rotate;
-      _audioVolume = volume;
 
       if (showSeekPreview) {
         _clearPreview();
@@ -1166,7 +1142,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
 
       if (_playerCount == 0) {
-        _playbackDiagnostics.onClosed('播放器已释放，取消本次打开');
         if (kDebugMode) {
           debugPrint(
             '[PlPlayer] setDataSource aborted: _playerCount == 0 before init',
@@ -1183,7 +1158,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             '[PlPlayer] setDataSource aborted: _playerCount == 0 after createVideoController',
           );
         }
-        _playbackDiagnostics.onClosed('播放器已释放，取消本次打开');
         _removeListeners();
         _videoPlayerController?.dispose();
         _videoPlayerController = null;
@@ -1207,7 +1181,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       onInit?.call();
     } catch (err, stackTrace) {
       dataStatus.value = DataStatus.error;
-      _playbackDiagnostics.onOpenFailed(err);
       if (kDebugMode) {
         debugPrint(stackTrace.toString());
         debugPrint('plPlayer err:  $err');
@@ -1282,18 +1255,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final opt = {
       'video-sync': Pref.videoSync,
       if (Platform.isAndroid) 'ao': Pref.audioOutput,
-      // 网络容错：mpv 默认 network-timeout 是 60s，TLS 握手一旦卡住
-      // （日志里的 mbedtls_ssl_handshake -0x7280 就是握手超时），
-      // 画面会一直转圈到一分钟才报错。收紧到 12s 并允许断流重连，
-      // 让 mpv 尽快失败重来，配合上层「卡住自动重拉」才不会僵住。
-      //
-      // stream-lavf-o 的值本身是逗号分隔的 key=value 列表，必须作为
-      // mpv 全局选项设置：media_kit 的 Media.extras 会拼进 loadfile 的
-      // 文件级选项串，那里逗号是选项分隔符，会被拆成 reconnect=1 等
-      // 不存在的顶层选项（日志刷 "Error parsing option reconnect"）。
-      'stream-lavf-o':
-          'rw_timeout=12000000,reconnect=1,reconnect_streamed=1,'
-          'reconnect_delay_max=3',
     };
     final autosync = Pref.autosync;
     if (autosync != '0') {
@@ -1302,9 +1263,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     final player = await Player.create(
       configuration: PlayerConfiguration(
-        // 发布版原来只要 error，连不上时没有任何过程可查。info 足够覆盖
-        // FFmpeg/mpv 的建连、重定向和网络警告；是否落盘由诊断器再筛选。
-        logLevel: .info,
+        logLevel: kDebugMode ? .warn : .error,
         options: opt,
       ),
     );
@@ -1352,37 +1311,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   ) async {
     isBuffering.value = false;
     _heartDuration = 0;
-    _directedAttemptedHosts.clear();
-    _directedRecoveryCount = 0;
-    _directedRecoveryInFlight = false;
-    _directedRecoveryStopped = false;
-    _directedOriginalRecoveryCount = 0;
-    _directedOriginalFallbacks = null;
-    if (dataSource is NetworkSource && VideoUtils.directedActive) {
-      for (final url in [dataSource.videoSource, dataSource.audioSource]) {
-        final host = url == null ? '' : (Uri.tryParse(url)?.host ?? '');
-        if (host.isNotEmpty) _directedAttemptedHosts.add(host.toLowerCase());
-      }
-    }
     position.value = seekTo?.inSeconds ?? 0;
     buffered.value = 0;
     danmakuController?.clear();
-    if (dataSource is NetworkSource) {
-      _playbackDiagnostics.onOpenRequested(
-        videoSource: dataSource.videoSource,
-        audioSource: dataSource.audioSource,
-        originalVideoUrls: dataSource.videoUrls,
-        originalAudioUrls: dataSource.audioUrls,
-        isLive: isLive,
-        onlyAudio: onlyPlayAudio.value,
-        cdnRoute: VideoUtils.effectiveCdnDesc(),
-        cdnSetting: VideoUtils.cdnService.name,
-        directedTraffic: VideoUtils.directedTraffic,
-        directedActive: VideoUtils.directedActive,
-      );
-    } else {
-      _playbackDiagnostics.onClosed('切换到本地媒体');
-    }
 
     var player = _videoPlayerController;
 
@@ -1401,13 +1332,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
     }
 
-    assert(!isLive || seekTo == null);
-    await player.open(_buildMedia(dataSource, start: seekTo), play: false);
-    applyVideoPictureParameters(player);
-  }
-
-  /// 用当前 [dataSource]、播放状态与临时配置拼出要交给 mpv 的媒体。
-  Media _buildMedia(DataSource dataSource, {Duration? start}) {
     final Map<String, String> extras = {
       if (dataSource is FileSource)
         'cache': 'no'
@@ -1415,13 +1339,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         ...liveBuffer
       else
         ...buffer,
-      // 网络容错：配合初始化时的 stream-lavf-o，TLS 握手/读超时收紧到 12s
-      if (dataSource is! FileSource) ...{
-        'network-timeout': '12',
-      },
       // 直播返回的流可能仍包含视频轨，按当前音频模式选择文件级视频轨。
       'vid': onlyPlayAudio.value ? 'no' : 'auto',
-      'video-rotate': ?_rotate?.toString(),
+      'video-rotate': ?rotate?.toString(),
     };
 
     String video = dataSource.videoSource;
@@ -1434,118 +1354,40 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             ('edl://'
             '!no_chapters;'
             // '!delay_open,media_type=video;'
-            '%${dataSource is FileSource ? utf8.encode(video).length : video.length}%$video;'
+            '%${isFileSource ? utf8.encode(video).length : video.length}%$video;'
             '!new_stream;!no_chapters;'
             // '!delay_open,media_type=audio;'
-            '%${dataSource is FileSource ? utf8.encode(audio).length : audio.length}%$audio');
+            '%${isFileSource ? utf8.encode(audio).length : audio.length}%$audio');
       }
-      audioFilterExtras(_audioVolume, map: extras);
+      audioFilterExtras(volume, map: extras);
     }
-    return Media(
-      video,
-      start: _playbackResume?.pendingTarget ?? start,
-      extras: extras.isEmpty ? null : extras,
+
+    assert(!isLive || seekTo == null);
+    await player.open(
+      Media(
+        video,
+        start: _playbackResume?.pendingTarget ?? seekTo,
+        extras: extras.isEmpty ? null : extras,
+      ),
+      play: false,
     );
+    applyVideoPictureParameters(player);
   }
 
-  /// 重开当前媒体。
-  ///
-  /// [reapplyCdn] 为 true（用户刚改 CDN 设置）时，按服务端原始候选地址和
-  /// 当前生效设置重新取视频/音频地址，从当前进度立即续播。
-  Future<void> refreshPlayer({
-    bool reapplyCdn = false,
-    bool forceReload = false,
-    String? preferredHost,
-    ({String video, String? audio})? originalSource,
-  }) async {
-    if (dataSource is FileSource || isLive) {
-      return;
+  Future<void>? refreshPlayer() {
+    if (dataSource is FileSource) {
+      return null;
     }
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
-      if (dataSource is NetworkSource) {
-        final source = dataSource as NetworkSource;
-        final requestedHost =
-            preferredHost != null &&
-                VideoUtils.directedActive &&
-                DirectedCdn.isOfficialMirror(preferredHost)
-            ? DirectedCdn.hostOf(preferredHost)
-            : null;
-        if (reapplyCdn || requestedHost != null || originalSource != null) {
-          var video = source.videoSource;
-          var audio = source.audioSource;
-          final videoUrls = source.videoUrls;
-          if (originalSource != null) {
-            // 官方镜像全部失败后的保底：直接使用服务端原串，不改写主机或签名。
-            // 音频为 null 表示点播本来就没有独立音频，不是遗漏。
-            video = originalSource.video;
-            audio = originalSource.audio;
-          } else if (videoUrls != null && videoUrls.isNotEmpty) {
-            // 用原始列表按当前设置重新选路：手动切基础/备用/内置节点或
-            // 自定义 host，都走同一套 getCdnUrl，音频也同步换源。
-            video = VideoUtils.getCdnUrl(
-              videoUrls,
-              preferredHost: requestedHost,
-            );
-            final audioUrls = source.audioUrls;
-            if (audioUrls != null && audioUrls.isNotEmpty) {
-              audio = VideoUtils.getCdnUrl(
-                audioUrls,
-                isAudio: true,
-                preferredHost: requestedHost,
-              );
-            }
-          }
-          if (!forceReload &&
-              video == source.videoSource &&
-              audio == source.audioSource) {
-            return;
-          }
-          final next = NetworkSource(
-            videoSource: video,
-            audioSource: audio,
-            videoUrls: videoUrls,
-            audioUrls: source.audioUrls,
-          );
-          dataSource = next;
-          // 用户主动换 CDN 时重新开始记录；自动换线则延续本次重试计数。
-          if (reapplyCdn) {
-            _directedRecoveryCount = 0;
-            _directedAttemptedHosts.clear();
-            _directedRecoveryStopped = false;
-            _directedOriginalRecoveryCount = 0;
-            _directedOriginalFallbacks = null;
-          }
-          _playbackDiagnostics.onRetryRequested(
-            originalSource != null
-                ? '定向模式：官方镜像失败，回退服务端原始候选'
-                : requestedHost != null
-                ? '定向模式：改用其他官方镜像'
-                : '用户切换 CDN',
-          );
-          await ctr.open(
-            _buildMedia(next, start: ctr.state.position),
-            play: false,
-          );
-          // 与首次起播一致：open 只装载新媒体，显式申请音频会话并起播。
-          // 不能只依赖 open(play: true)，否则切源后可能停在缓冲态不出画面。
-          await _rawPlay();
-          return;
-        }
-      }
       var media = ctr.current.last;
       if (!isLive) {
         media = media.copyWith(
           start: _playbackResume?.pendingTarget ?? ctr.state.position,
         );
       }
-      _playbackDiagnostics.onRetryRequested(
-        reapplyCdn ? '重新应用 CDN' : '刷新播放器',
-      );
-      await ctr.open(media, play: false);
-      await _rawPlay();
-      return;
+      return ctr.open(media, play: true);
     }
-    return;
+    return null;
   }
 
   // 开始播放
@@ -1566,113 +1408,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
   }
 
-  /// 挑下一条与本次已用主机不同的官方镜像。优先服务端实际下发的其他
-  /// 官方地址，再用兜底镜像表补足；不消耗流量做测速，也不尝试非白名单。
-  String? _nextDirectedRecoveryHost(NetworkSource source) {
-    // 先把这次真正打开过的主机记为已尝试，包括最后一次失败的主机。
-    for (final url in <String?>[source.videoSource, source.audioSource]) {
-      final host = url == null ? null : Uri.tryParse(url)?.host;
-      if (host != null && host.isNotEmpty) {
-        _directedAttemptedHosts.add(host.toLowerCase());
-      }
-    }
-    if (_directedRecoveryCount >= _maxDirectedRecovery) return null;
-    final candidates = DirectedCdn.recoveryHostsFor(
-      <String>[...?source.videoUrls, ...?source.audioUrls],
-      exclude: _directedAttemptedHosts,
-    );
-    if (candidates.isEmpty) return null;
-    _directedRecoveryCount++;
-    return candidates.first;
-  }
-
-  /// 官方镜像全部打不开时，选择尚未尝试过的服务端原始候选。
-  /// 候选只在第一次进入保底阶段时确定，视频与音频始终使用同一组的原串。
-  ({String video, String? audio})? _nextDirectedOriginalSource(
-    NetworkSource source,
-  ) {
-    if (_directedOriginalFallbacks == null) {
-      final plans = DirectedCdn.originalPlaybackSources(
-        videoUrls: source.videoUrls,
-        audioUrls: source.audioUrls,
-        exclude: _directedAttemptedHosts,
-      );
-      _directedOriginalFallbacks = plans
-          .take(_maxDirectedOriginalRecovery)
-          .toList();
-    }
-    final plans = _directedOriginalFallbacks!;
-    if (_directedOriginalRecoveryCount >= plans.length) return null;
-    return plans[_directedOriginalRecoveryCount++];
-  }
-
-  void _recoverDirectedPlayback() {
-    if (_directedRecoveryInFlight || _directedRecoveryStopped) return;
-    final source = dataSource;
-    if (source is! NetworkSource) return;
-    final diag = _playbackDiagnostics;
-    final nextHost = _nextDirectedRecoveryHost(source);
-    if (nextHost != null) {
-      _directedRecoveryInFlight = true;
-      diag.onRecoveryDecision(
-        '定向换线第 $_directedRecoveryCount/$_maxDirectedRecovery 次：'
-        '改用其他官方镜像 $nextHost',
-      );
-      SmartDialog.showToast(
-        '当前线路打不开，正在切换其他官方线路',
-        displayTime: const Duration(milliseconds: 800),
-      );
-      unawaited(
-        refreshPlayer(preferredHost: nextHost).whenComplete(() {
-          _directedRecoveryInFlight = false;
-        }),
-      );
-      return;
-    }
-
-    final original = _nextDirectedOriginalSource(source);
-    if (original == null) {
-      _directedRecoveryStopped = true;
-      diag.onRecoveryDecision(
-        '定向恢复停止：官方镜像已尝试 $_directedRecoveryCount 次、'
-        '服务端原始候选 $_directedOriginalRecoveryCount 次，不再原地重开',
-      );
-      SmartDialog.showToast(
-        '当前线路与服务端原始线路均打不开，已停止重试\n'
-        '可稍后再试，或在设置关闭「B站定向流量支持」后换回普通线路',
-        displayTime: const Duration(milliseconds: 2500),
-      );
-      return;
-    }
-    _directedRecoveryInFlight = true;
-    final videoHost = Uri.tryParse(original.video)?.host ?? '未知';
-    final audioUrl = original.audio;
-    final audioHost = audioUrl == null
-        ? '无独立音频'
-        : Uri.tryParse(audioUrl)?.host ?? '未知';
-    diag.onRecoveryDecision(
-      '定向回退第 $_directedOriginalRecoveryCount/'
-      '${_directedOriginalFallbacks!.length} 次：'
-      '官方镜像已全失败，原样改用服务端原始候选（视频=$videoHost 音频=$audioHost）',
-    );
-    SmartDialog.showToast(
-      '官方镜像线路均打不开，正在切回服务端原始线路\n原始线路可能不计入定向流量',
-      displayTime: const Duration(milliseconds: 1200),
-    );
-    unawaited(
-      refreshPlayer(originalSource: original).whenComplete(() {
-        _directedRecoveryInFlight = false;
-      }),
-    );
-  }
-
   List<StreamSubscription>? _subscriptions;
   final Set<ValueChanged<Duration>> _positionListeners = {};
   final Set<ValueChanged<PlayerStatus>> _statusListeners = {};
-
-  /// 上次向 position 监听者派发的位置（毫秒），用于把高频 time-pos 合并到
-  /// 最多 100ms 一次；弹幕同步本身按 100ms 取整，UI 也不需要更高频率。
-  int _lastNotifiedPositionMs = -1;
 
   Timer? _wakeLockTimer;
 
@@ -1713,7 +1451,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _subscriptions = [
       /// playing
       stream.playing.listen((bool playing) {
-        _playbackDiagnostics.onPlaying(playing);
         if (playing) {
           playerStatus = .playing;
           _stopWakeLockTimer();
@@ -1748,7 +1485,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ///completed
       stream.completed.listen((bool completed) {
         if (completed) {
-          _playbackDiagnostics.onCompleted();
           playerStatus = .completed;
           _startWakeLockTimer();
 
@@ -1762,9 +1498,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
       /// position
       stream.position.listen((Duration position) {
-        _playbackDiagnostics.onPosition(position);
         final posInSeconds = position.inSeconds;
 
+        unawaited(_updatePlaybackResume());
         if (posInSeconds != this.position.value) {
           if (posInSeconds == 0 && playerStatus.isPlaying) {
             _updatePlaybackState(position: position);
@@ -1775,62 +1511,36 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           makeHeartBeat(posInSeconds);
         }
 
-        // 只有待确认起播跳转时才需要跟着位置事件查原生进度
-        if (_playbackResume?.pendingTarget != null) {
-          unawaited(_updatePlaybackResume());
-        }
-
-        if (_positionListeners.isNotEmpty) {
-          final ms = position.inMilliseconds;
-          final delta = ms - _lastNotifiedPositionMs;
-          // 回退（seek）或前进满 100ms 才派发；重复事件直接丢弃
-          if (delta < 0 || delta >= 100) {
-            _lastNotifiedPositionMs = ms;
-            for (final element in _positionListeners) {
-              element(position);
-            }
-          }
+        for (final element in _positionListeners) {
+          element(position);
         }
       }),
       stream.duration.listen((Duration duration) {
-        _playbackDiagnostics.onDuration(duration);
         updateDuration(duration);
         _updateIOSPip();
       }),
       stream.buffer.listen((Duration buffer) {
-        _playbackDiagnostics.onBuffer(buffer);
-        final seconds = buffer.inSeconds;
-        if (buffered.value != seconds) {
-          buffered.value = seconds;
-        }
+        buffered.value = buffer.inSeconds;
       }),
       stream.buffering.listen((bool buffering) {
-        _playbackDiagnostics.onBuffering(buffering);
-        if (isBuffering.value != buffering) {
-          isBuffering.value = buffering;
-        }
+        isBuffering.value = buffering;
         if (!playerStatus.isCompleted) {
           _stopWakeLockTimer();
           _updatePlaybackState();
         }
       }),
-      // 发布版也接收 info：只把网络相关行和错误交给有配额、会脱敏的诊断器。
-      // 其余解码/渲染日志直接丢，不写入应用日志页。
-      stream.log.listen((PlayerLog log) {
-        _playbackDiagnostics.onMpvLog(
-          prefix: log.prefix,
-          level: log.level,
-          text: log.text,
-        );
-        if (kDebugMode) debugPrint(log.toString());
-      }),
+      if (kDebugMode)
+        stream.log.listen(((PlayerLog log) {
+          if (log.level == 'error' || log.level == 'fatal') {
+            Utils.reportError(
+              '${log.level}: ${log.prefix}: ${log.text}\n${player.state.playlist}',
+              null,
+            );
+          } else {
+            debugPrint(log.toString());
+          }
+        })),
       stream.error.listen((String event) {
-        _playbackDiagnostics.onPlayerError(
-          event,
-          isBuffering: isBuffering.value,
-          bufferedMs: buffered.value * 1000,
-          positionMs: position.value * 1000,
-        );
         if (dataSource is FileSource &&
             event.startsWith("Failed to open file")) {
           return;
@@ -1839,7 +1549,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           if (event.startsWith('tcp: ffurl_read returned ') ||
               event.startsWith("Failed to open https://") ||
               event.startsWith("Can not open external file https://")) {
-            _playbackDiagnostics.onRecoveryDecision('直播网络错误，3 秒后重开');
             Timer(const Duration(milliseconds: 3000), refreshPlayer);
           }
           return;
@@ -1849,20 +1558,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             //tcp: ffurl_read returned 0xdfb9b0bb
             //tcp: ffurl_read returned 0xffffff99
             event.startsWith('tcp: ffurl_read returned ')) {
-          // 定向模式的明文硬失败（如镜像返回 HTTP 403）不会靠原地刷新恢复：
-          // 立即换另一家官方镜像；失败次数耗尽后停下并明确提示。
-          if (VideoUtils.directedActive &&
-              dataSource is NetworkSource &&
-              (event.startsWith("Failed to open https://") ||
-                  event.startsWith("Can not open external file https://"))) {
-            _recoverDirectedPlayback();
-            return;
-          }
           EasyThrottle.throttle(
             'controllerStream.error.listen',
             const Duration(milliseconds: 10000),
             () => Timer(const Duration(milliseconds: 3000), () {
-              final diag = _playbackDiagnostics;
               // if (kDebugMode) {
               //   debugPrint("isBuffering.value: ${isBuffering.value}");
               // }
@@ -1875,15 +1574,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                   message,
                   displayTime: displayTime,
                 );
-              }
-              if (failed) {
-                diag.onRecoveryDecision('缓冲中且缓冲区为 0：提示并重开当前媒体');
                 refreshPlayer();
-              } else {
-                diag.onRecoveryDecision(
-                  '不重开：缓冲中=${isBuffering.value}，'
-                  '缓冲区=${buffered.value} 秒',
-                );
               }
             }),
           );
@@ -1896,7 +1587,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               event.startsWith("Can not open")) {
             return;
           }
-          // 原因已由诊断器脱敏记录，不再把原始 playlist（含签名）写入日志。
+          if (!kDebugMode) {
+            Utils.reportError('$event\n${player.state.playlist}');
+          }
           // SmartDialog.showToast('视频加载错误, $event');
         }
       }),
@@ -1914,8 +1607,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Future<void> seekTo(Duration position, {bool userInitiated = true}) async {
     if (_playerCount == 0) return;
     if (userInitiated) {
-      if (_processing ||
-          _nativePosition == null ||
+      if (_processing || _nativePosition == null ||
           _playbackResume?.hasUserTarget == true) {
         (_playbackResume ??= PlaybackResume()).selectByUser(position);
         await _updatePlaybackResume();
@@ -1946,9 +1638,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     try {
       final seconds = double.tryParse(player.getProperty('time-pos'));
       if (seconds == null || !seconds.isFinite || seconds < 0) return null;
-      return Duration(
-        microseconds: (seconds * Duration.microsecondsPerSecond).round(),
-      );
+      return Duration(microseconds: (seconds * Duration.microsecondsPerSecond).round());
     } catch (_) {
       return null;
     }
@@ -1956,10 +1646,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   Future<void>? _updatePlaybackResume() {
     final resume = _playbackResume;
-    if (_processing ||
-        _playerCount == 0 ||
-        dataStatus.value != DataStatus.loaded ||
-        resume?.pendingTarget == null) {
+    if (_processing || _playerCount == 0 ||
+        dataStatus.value != DataStatus.loaded || resume?.pendingTarget == null) {
       return null;
     }
     // 应用的 loaded 和 open Future 均早于原生就绪，不能用界面的预设位置确认。
@@ -2639,8 +2327,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }) {
     // 旧页面退出时播放器可能已换源，指定视频的上报只读取该页的状态。
     final resume = bvid != null || cid != null
-        ? playbackResume
-        : _playbackResume;
+        ? playbackResume : _playbackResume;
     if (resume?.pendingTarget != null) {
       return null;
     }
@@ -2914,18 +2601,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (checkCurrentState && _hasVideoOutput(player)) {
       return Future.value(true);
     }
-    // 上一次等待还没结束就再次进入：先收尾并取消旧订阅，
-    // 否则旧订阅被覆盖后永远不会 cancel（cancel_subscriptions）
-    _finishAutoAudioRestoreWait(false);
 
     final completer = _autoAudioRestoreCompleter = Completer<bool>();
-    _autoAudioRestoreSubscription = player.stream.videoParams.listen((_) {
+    final subscription = player.stream.videoParams.listen((_) {
       if (!_isAutoAudioRestoreCurrent(restoreGeneration)) {
         _finishAutoAudioRestoreWait(false);
       } else if (_hasVideoOutput(player)) {
         _finishAutoAudioRestoreWait(true);
       }
     });
+    _autoAudioRestoreSubscription = subscription;
     _autoAudioRestoreTimer = Timer(
       const Duration(seconds: 4),
       () => _finishAutoAudioRestoreWait(false),
@@ -2970,7 +2655,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void _interruptAutoAudioRestore() {
-    if (!_autoAudioRestoreInProgress && _autoAudioRestoreCompleter == null) {
+    if (!_autoAudioRestoreInProgress &&
+        _autoAudioRestoreCompleter == null) {
       return;
     }
     _autoAudioRestoreGeneration++;
@@ -3185,7 +2871,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       WindowController.instance.window?.isAlwaysOnTop = false;
     }
 
-    _playbackDiagnostics.onClosed('播放器销毁');
     _removeListeners();
     _positionListeners.clear();
     _statusListeners.clear();
@@ -3335,9 +3020,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
   }
 
-  /// 提前预热雪碧图预览：拉 videoshot 接口 + 预解当前时刻的子图，
-  /// 让后续拖动 seek 时预览窗立刻有图（竖屏长按快进在 onLongPressStart 调用）。
-  /// 只预热、不显示：数据就绪前不能把空壳占位窗（转圈）亮出来。
+  /// 提前预热雪碧图预览：拉 videoshot 接口，让后续拖动 seek 时预览窗立刻有图
+  /// （竖屏长按快进在 onLongPressStart 调用）。只预热、不显示，避免空壳转圈。
   void prewarmSeekPreview() {
     if (!_canUseSeekPreview) {
       return;

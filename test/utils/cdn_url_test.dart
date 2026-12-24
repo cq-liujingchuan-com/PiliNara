@@ -15,12 +15,6 @@ void main() {
     VideoUtils.cdnService = CDNService.akamai;
     VideoUtils.customCDNUrl = null;
     VideoUtils.disableAudioCDN = false;
-    // getCdnUrl 还会读取这些 Pref 支持的静态字段；单测没有初始化 Hive，先显式赋值
-    VideoUtils.customCDNUrl = null;
-    VideoUtils.autoCDN = false;
-    VideoUtils.autoCdnHost = null;
-    VideoUtils.directedTraffic = false;
-    VideoUtils.debugDirectedMobile = null;
   });
 
   test('Akamai selects its signed backup without changing any bytes', () {

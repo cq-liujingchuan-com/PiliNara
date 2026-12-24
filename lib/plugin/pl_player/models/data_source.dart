@@ -15,15 +15,7 @@ class NetworkSource extends DataSource {
   NetworkSource({
     required super.videoSource,
     required super.audioSource,
-    List<String>? videoUrls,
-    List<String>? audioUrls,
-  }) : videoUrls = videoUrls == null ? null : List.unmodifiable(videoUrls),
-       audioUrls = audioUrls == null ? null : List.unmodifiable(audioUrls);
-
-  /// 服务端下发的原始候选地址（换 CDN 时重新按当前设置取址，不能拿已改写
-  /// 过的地址再套一层，否则基础 URL/备用 URL 无法还原）。
-  final List<String>? videoUrls;
-  final List<String>? audioUrls;
+  });
 }
 
 class FileSource extends DataSource {

@@ -77,7 +77,6 @@ class FeedVideo {
     viewCount: item.stat.view,
     danmakuCount: item.stat.danmu,
     likeCount: item.stat.like,
-    replyCount: item.stat.reply,
     duration: item.duration < 0 ? 0 : item.duration,
     isFollowed: item.isFollowed,
   );

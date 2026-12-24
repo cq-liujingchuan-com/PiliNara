@@ -1,16 +1,20 @@
-import 'dart:async';
-
+import 'package:PiliPlus/http/browser_ua.dart';
+import 'package:PiliPlus/http/constants.dart';
+import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
+import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/pages/setting/widgets/cdn_node_dialog.dart';
-import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/utils/cdn_node_store.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 import 'package:material_ui/material_ui.dart';
-
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 
 sealed class CdnSelectResult {
   const CdnSelectResult();
@@ -32,36 +36,140 @@ final class CdnClearCustomResult extends CdnSelectResult {
   const CdnClearCustomResult();
 }
 
-/// 保存 CDN 选择的唯一入口：写存储、同步运行时静态变量、toast，并让正在
-/// 播放的媒体立刻按新节点重新取址续播（[applyNow] 为 false 时由调用方自行重载）。
+/// 保存 CDN 选择的唯一入口：写存储、同步运行时静态变量、toast
 Future<void> applyCdnSelectResult(
   CdnSelectResult result, {
   String toastSuffix = '',
-  bool applyNow = true,
 }) async {
   switch (result) {
     case CdnBuiltinResult(:final service):
       VideoUtils.cdnService = service;
       VideoUtils.customCDNUrl = null;
-      // 手动指定节点即退出自动模式，否则自动选中的节点会覆盖它
-      VideoUtils.autoCDN = false;
       await GStorage.setting.put(SettingBoxKey.CDNService, service.name);
       await GStorage.setting.delete(SettingBoxKey.customCDNUrl);
-      await GStorage.setting.put(SettingBoxKey.autoCDN, false);
       SmartDialog.showToast('已设置为 ${service.desc}$toastSuffix');
     case CdnCustomResult(:final host):
       VideoUtils.customCDNUrl = host;
-      VideoUtils.autoCDN = false;
       await GStorage.setting.put(SettingBoxKey.customCDNUrl, host);
-      await GStorage.setting.put(SettingBoxKey.autoCDN, false);
       SmartDialog.showToast('已设置自定义 CDN：$host$toastSuffix');
     case CdnClearCustomResult():
       VideoUtils.customCDNUrl = null;
       await GStorage.setting.delete(SettingBoxKey.customCDNUrl);
       SmartDialog.showToast('已清除自定义 CDN$toastSuffix');
   }
-  if (applyNow) {
-    unawaited(PlPlayerController.instance?.refreshPlayer(reapplyCdn: true));
+}
+
+/// 下载测速，供内置枚举全量测速与节点点按测速复用
+class CdnSpeedTester {
+  CdnSpeedTester({this.sample});
+
+  BaseItem? sample;
+  Dio? _dio;
+  final List<CancelToken> _tokens = [];
+
+  Dio get dio => _dio ??= Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 15),
+      headers: {
+        'user-agent': BrowserUa.pc,
+        'referer': HttpString.baseUrl,
+      },
+    ),
+  );
+
+  Future<BaseItem> getSample() async {
+    if (sample case final sample?) {
+      return sample;
+    }
+    final result = await VideoHttp.videoUrl(
+      cid: 196018899,
+      bvid: 'BV1fK4y1t7hj',
+      qn: VideoQuality.high1080.code,
+      tryLook: false,
+      videoType: VideoType.ugc,
+    );
+    final item = result.dataOrNull?.dash?.video?.first;
+    if (item == null) throw Exception('无法获取视频流');
+    return sample = item;
+  }
+
+  /// 从首包到达开始计时（剔除建连与首字节耗时），下载 2MB 或 5s 即出结果
+  Future<String> measure(String url) async {
+    const maxSize = 2 * 1024 * 1024;
+    const maxDuration = 5000000;
+    final token = CancelToken();
+    _tokens.add(token);
+    int received = 0;
+    int baseline = 0;
+    int? dataStart;
+    String? result;
+    final requestStart = DateTime.now().microsecondsSinceEpoch;
+    String format(int bytes, int duration) =>
+        '${(bytes / duration).toStringAsPrecision(3)}MB/s';
+    // 首包后无增量（如单包完成）时退回全程计时
+    String? snapshot() {
+      final now = DateTime.now().microsecondsSinceEpoch;
+      final bytes = received - baseline;
+      if (bytes > 0 && dataStart != null && now > dataStart!) {
+        return format(bytes, now - dataStart!);
+      }
+      if (received > 0 && now > requestStart) {
+        return format(received, now - requestStart);
+      }
+      return null;
+    }
+
+    try {
+      await dio.get(
+        url,
+        cancelToken: token,
+        onReceiveProgress: (count, total) {
+          if (dataStart == null) {
+            dataStart = DateTime.now().microsecondsSinceEpoch;
+            baseline = count;
+            received = count;
+            return;
+          }
+          received = count;
+          if (count - baseline >= maxSize ||
+              DateTime.now().microsecondsSinceEpoch - dataStart! >
+                  maxDuration) {
+            result ??= snapshot();
+            token.cancel();
+          }
+        },
+      );
+      result ??= snapshot() ?? '测速失败';
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) {
+        result ??= '测速超时';
+      } else {
+        result ??= _describeError(e);
+      }
+    } catch (e) {
+      result ??= e.toString();
+    } finally {
+      _tokens.remove(token);
+    }
+    return result!;
+  }
+
+  String _describeError(DioException error) {
+    final statusCode = error.response?.statusCode;
+    if (statusCode != null && 400 <= statusCode && statusCode < 500) {
+      return '此视频可能无法替换为该CDN';
+    }
+    final message = error.toString();
+    return message.isEmpty ? '测速失败' : message;
+  }
+
+  void dispose() {
+    for (final token in List.of(_tokens)) {
+      token.cancel();
+    }
+    _tokens.clear();
+    _dio?.close(force: true);
   }
 }
 
@@ -96,8 +204,7 @@ class M3eOptionItem extends StatelessWidget {
     final secondary = selected
         ? colorScheme.onSecondaryContainer
         : colorScheme.onSurfaceVariant;
-    final effectiveLeading =
-        leading ??
+    final effectiveLeading = leading ??
         (selectionControl
             ? Icon(
                 selected
@@ -181,12 +288,60 @@ class CdnSelectDialog extends StatefulWidget {
 }
 
 class _CdnSelectDialogState extends State<CdnSelectDialog> {
-  // v2.4.6：打开对话框不再自动拉流测速，只保留用户明确点按的手动选项。
+  late final bool _cdnSpeedTest = Pref.cdnSpeedTest;
+  CdnSpeedTester? _tester;
+  late final List<ValueNotifier<String?>> _speedResults;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_cdnSpeedTest) {
+      _tester = CdnSpeedTester(sample: widget.sample);
+      _speedResults = List.generate(
+        CDNService.values.length,
+        (_) => ValueNotifier<String?>(null),
+      );
+      _testAll();
+    }
+  }
+
+  @override
+  void dispose() {
+    _tester?.dispose();
+    if (_cdnSpeedTest) {
+      for (final notifier in _speedResults) {
+        notifier.dispose();
+      }
+    }
+    super.dispose();
+  }
+
+  Future<void> _testAll() async {
+    final tester = _tester!;
+    try {
+      final sample = await tester.getSample();
+      for (final service in CDNService.values) {
+        if (!mounted) return;
+        // 显式绕过全局自定义节点，否则每行测到的都是同一个自定义 host
+        final url = VideoUtils.getCdnUrl(
+          sample.playUrls,
+          defaultCDNService: service,
+          applyCustomCDN: false,
+        );
+        final result = await tester.measure(url);
+        if (!mounted) return;
+        _speedResults[service.index].value = result;
+      }
+    } catch (e) {
+      if (kDebugMode) debugPrint('CDN speed test failed: $e');
+    }
+  }
 
   Future<void> _pickNode() async {
     final host = await showDialog<String>(
       context: context,
-      builder: (context) => CdnNodeDialog(sample: widget.sample),
+      builder: (context) =>
+          CdnNodeDialog(sample: _tester?.sample ?? widget.sample),
     );
     if (host != null && mounted) {
       Navigator.pop(context, CdnCustomResult(host));
@@ -207,7 +362,7 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
   @override
   Widget build(BuildContext context) {
     final customHost = VideoUtils.customCDNUrl;
-    final services = CDNService.domestic;
+    const services = CDNService.values;
     return AlertDialog(
       clipBehavior: Clip.hardEdge,
       title: const Text('CDN 设置'),
@@ -240,13 +395,21 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
             for (final service in services)
               M3eOptionItem(
                 selected:
-                    customHost == null &&
-                    !VideoUtils.autoCDN &&
-                    service == VideoUtils.cdnService,
+                    customHost == null && service == VideoUtils.cdnService,
                 selectionControl: true,
                 title: Text(service.desc),
-                subtitle: const Text('点按后仅切换节点并重开当前视频，不自动测速'),
-                onTap: () => Navigator.pop(context, CdnBuiltinResult(service)),
+                subtitle: _cdnSpeedTest
+                    ? ValueListenableBuilder(
+                        valueListenable: _speedResults[service.index],
+                        builder: (context, value, _) => Text(
+                          value ?? '测速中',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      )
+                    : null,
+                onTap: () =>
+                    Navigator.pop(context, CdnBuiltinResult(service)),
               ),
             const SizedBox(height: 8),
             const Divider(height: 1, indent: 8, endIndent: 8),

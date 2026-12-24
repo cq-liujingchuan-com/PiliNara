@@ -24,9 +24,6 @@ abstract class BaseStat {
   int? view;
   int? like;
   int? danmu;
-
-  /// 评论数：只有部分接口（推荐流、详情）会给，没有就是 null
-  int? reply;
 }
 
 class Stat extends BaseStat {
@@ -34,7 +31,6 @@ class Stat extends BaseStat {
     view = json["view"];
     like = json["like"];
     danmu = json['danmaku'];
-    reply = json['reply'];
   }
 }
 
