@@ -30,6 +30,7 @@ import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/speed_lock_hint.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
+import 'package:PiliPlus/plugin/pl_player/playback_diagnostics.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/services/live_pip_overlay_service.dart';
@@ -84,6 +85,11 @@ typedef PlayerInitCallback = Future<void> Function();
 typedef PlayOwner = ({String tag, Type? type});
 
 class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
+  /// 真机排查用的旁路记录，不参与选路；经应用日志页落盘。
+  final PlaybackDiagnostics _playbackDiagnostics = PlaybackDiagnostics(
+    write: Utils.reportError,
+  );
+
   Player? _videoPlayerController;
   VideoController? _videoController;
 
@@ -1134,6 +1140,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
 
       if (_playerCount == 0) {
+        _playbackDiagnostics.onClosed('播放器已释放，取消本次打开');
         if (kDebugMode) {
           debugPrint(
             '[PlPlayer] setDataSource aborted: _playerCount == 0 before init',
@@ -1150,6 +1157,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             '[PlPlayer] setDataSource aborted: _playerCount == 0 after createVideoController',
           );
         }
+        _playbackDiagnostics.onClosed('播放器已释放，取消本次打开');
         _removeListeners();
         _videoPlayerController?.dispose();
         _videoPlayerController = null;
@@ -1173,6 +1181,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       onInit?.call();
     } catch (err, stackTrace) {
       dataStatus.value = DataStatus.error;
+      _playbackDiagnostics.onOpenFailed(err);
       if (kDebugMode) {
         debugPrint(stackTrace.toString());
         debugPrint('plPlayer err:  $err');
@@ -1266,7 +1275,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     final player = await Player.create(
       configuration: PlayerConfiguration(
-        logLevel: kDebugMode ? .warn : .error,
+        // 发布版原来只要 error，连不上时没有任何过程可查。info 足够覆盖
+        // FFmpeg/mpv 的建连、重定向和网络警告；是否落盘由诊断器再筛选。
+        logLevel: .info,
         options: opt,
       ),
     );
@@ -1317,6 +1328,22 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     position.value = seekTo?.inSeconds ?? 0;
     buffered.value = 0;
     danmakuController?.clear();
+    if (dataSource is NetworkSource) {
+      _playbackDiagnostics.onOpenRequested(
+        videoSource: dataSource.videoSource,
+        audioSource: dataSource.audioSource,
+        originalVideoUrls: dataSource.videoUrls,
+        originalAudioUrls: dataSource.audioUrls,
+        isLive: isLive,
+        onlyAudio: onlyPlayAudio.value,
+        cdnRoute: VideoUtils.effectiveCdnDesc(),
+        cdnSetting: VideoUtils.cdnService.name,
+        directedTraffic: VideoUtils.directedTraffic,
+        directedActive: VideoUtils.directedActive,
+      );
+    } else {
+      _playbackDiagnostics.onClosed('切换到本地媒体');
+    }
 
     var player = _videoPlayerController;
 
@@ -1421,6 +1448,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             audioUrls: source.audioUrls,
           );
           dataSource = next;
+          _playbackDiagnostics.onRetryRequested('用户切换 CDN');
           await ctr.open(
             _buildMedia(next, start: ctr.state.position),
             play: false,
@@ -1437,6 +1465,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           start: _playbackResume?.pendingTarget ?? ctr.state.position,
         );
       }
+      _playbackDiagnostics.onRetryRequested(
+        reapplyCdn ? '重新应用 CDN' : '刷新播放器',
+      );
       await ctr.open(media, play: false);
       await _rawPlay();
       return;
@@ -1509,6 +1540,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _subscriptions = [
       /// playing
       stream.playing.listen((bool playing) {
+        _playbackDiagnostics.onPlaying(playing);
         if (playing) {
           playerStatus = .playing;
           _stopWakeLockTimer();
@@ -1543,6 +1575,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ///completed
       stream.completed.listen((bool completed) {
         if (completed) {
+          _playbackDiagnostics.onCompleted();
           playerStatus = .completed;
           _startWakeLockTimer();
 
@@ -1556,6 +1589,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
       /// position
       stream.position.listen((Duration position) {
+        _playbackDiagnostics.onPosition(position);
         final posInSeconds = position.inSeconds;
 
         if (posInSeconds != this.position.value) {
@@ -1586,16 +1620,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         }
       }),
       stream.duration.listen((Duration duration) {
+        _playbackDiagnostics.onDuration(duration);
         updateDuration(duration);
         _updateIOSPip();
       }),
       stream.buffer.listen((Duration buffer) {
+        _playbackDiagnostics.onBuffer(buffer);
         final seconds = buffer.inSeconds;
         if (buffered.value != seconds) {
           buffered.value = seconds;
         }
       }),
       stream.buffering.listen((bool buffering) {
+        _playbackDiagnostics.onBuffering(buffering);
         if (isBuffering.value != buffering) {
           isBuffering.value = buffering;
         }
@@ -1604,18 +1641,23 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           _updatePlaybackState();
         }
       }),
-      if (kDebugMode)
-        stream.log.listen(((PlayerLog log) {
-          if (log.level == 'error' || log.level == 'fatal') {
-            Utils.reportError(
-              '${log.level}: ${log.prefix}: ${log.text}\n${player.state.playlist}',
-              null,
-            );
-          } else {
-            debugPrint(log.toString());
-          }
-        })),
+      // 发布版也接收 info：只把网络相关行和错误交给有配额、会脱敏的诊断器。
+      // 其余解码/渲染日志直接丢，不写入应用日志页。
+      stream.log.listen((PlayerLog log) {
+        _playbackDiagnostics.onMpvLog(
+          prefix: log.prefix,
+          level: log.level,
+          text: log.text,
+        );
+        if (kDebugMode) debugPrint(log.toString());
+      }),
       stream.error.listen((String event) {
+        _playbackDiagnostics.onPlayerError(
+          event,
+          isBuffering: isBuffering.value,
+          bufferedMs: buffered.value * 1000,
+          positionMs: position.value * 1000,
+        );
         if (dataSource is FileSource &&
             event.startsWith("Failed to open file")) {
           return;
@@ -1624,6 +1666,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           if (event.startsWith('tcp: ffurl_read returned ') ||
               event.startsWith("Failed to open https://") ||
               event.startsWith("Can not open external file https://")) {
+            _playbackDiagnostics.onRecoveryDecision('直播网络错误，3 秒后重开');
             Timer(const Duration(milliseconds: 3000), refreshPlayer);
           }
           return;
@@ -1637,6 +1680,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             'controllerStream.error.listen',
             const Duration(milliseconds: 10000),
             () => Timer(const Duration(milliseconds: 3000), () {
+              final diag = _playbackDiagnostics;
               // if (kDebugMode) {
               //   debugPrint("isBuffering.value: ${isBuffering.value}");
               // }
@@ -1656,7 +1700,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                 );
               }
               if (failed) {
+                diag.onRecoveryDecision('缓冲中且缓冲区为 0：提示并重开当前媒体');
                 refreshPlayer();
+              } else {
+                diag.onRecoveryDecision(
+                  '不重开：缓冲中=${isBuffering.value}，'
+                  '缓冲区=${buffered.value} 秒',
+                );
               }
             }),
           );
@@ -1669,9 +1719,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               event.startsWith("Can not open")) {
             return;
           }
-          if (!kDebugMode) {
-            Utils.reportError('$event\n${player.state.playlist}');
-          }
+          // 原因已由诊断器脱敏记录，不再把原始 playlist（含签名）写入日志。
           // SmartDialog.showToast('视频加载错误, $event');
         }
       }),
@@ -2911,6 +2959,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       WindowController.instance.window?.isAlwaysOnTop = false;
     }
 
+    _playbackDiagnostics.onClosed('播放器销毁');
     _removeListeners();
     _positionListeners.clear();
     _statusListeners.clear();
