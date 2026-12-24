@@ -4,6 +4,7 @@ import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/utils/cdn_node_store.dart';
 import 'package:PiliPlus/utils/cdn_speed_tester.dart';
 import 'package:PiliPlus/utils/directed_cdn.dart';
+import 'package:PiliPlus/utils/download_budget.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -68,6 +69,12 @@ abstract final class AutoCdn {
   static const Duration finalTimeout = Duration(seconds: 5);
   static const int finalistCount = 3;
 
+  /// 自动选路（包括初赛、复赛与拿不到播放地址时的样本请求）在任意
+  /// [autoTrafficWindow] 内最多能收的媒体字节。它是网络层的硬上限，
+  /// 不受失败重试、换网或打开失败补测影响。
+  static const int autoTrafficAllowance = 32 * 1024 * 1024;
+  static const Duration autoTrafficWindow = Duration(minutes: 5);
+
   /// 初赛并发数：境内约 13 个固定节点加当前节点，8 路两轮内跑完。
   static const int startupConcurrency = 8;
   static const int stallConcurrency = 8;
@@ -78,12 +85,15 @@ abstract final class AutoCdn {
 
   static Timer? _startupTimer;
   static Timer? _stallTimer;
+  static Timer? _openFailedTimer;
   static DateTime? _stallStart;
   static final List<DateTime> _stallEnds = [];
   static DateTime? _lastAttempt;
   static DateTime? _lastOpenFailedAttempt;
   static bool _running = false;
   static bool _pendingOpenFailed = false;
+  static DateTime? _autoTrafficWindowStart;
+  static int _autoTrafficBytes = 0;
   static Object? _owner;
   static Future<void> Function(String host, bool force)? _reload;
   static List<String>? Function()? _probeVideoUrls;
@@ -276,14 +286,49 @@ abstract final class AutoCdn {
       _pendingOpenFailed = true;
       return;
     }
-    unawaited(
-      _runTest(
-        trigger: _Trigger.openFailed,
-        notify: true,
-        reload: true,
-        currentHost: currentHost ?? _activeHost,
-      ),
-    );
+    _startOpenFailedTest(currentHost ?? _activeHost);
+  }
+
+  /// 打开失败有独立的重试节奏。一次播放失败可能在短时间内连续上报多次，
+  /// 不能每次都立即开测；预算耗尽时连定时重试也不发网络请求。
+  static void _startOpenFailedTest(String? currentHost) {
+    if (_running) {
+      _pendingOpenFailed = true;
+      return;
+    }
+    if (_openFailedTimer != null) return;
+    final now = DateTime.now();
+    if (!_canTrigger(_Trigger.openFailed, now)) return;
+    if (!_allowAutoTraffic(now)) return;
+    final last = _lastOpenFailedAttempt;
+    final elapsed = last == null ? autoTrafficWindow : now.difference(last);
+    if (elapsed >= openFailedRetry) {
+      unawaited(
+        _runTest(
+          trigger: _Trigger.openFailed,
+          notify: true,
+          reload: true,
+          currentHost: currentHost,
+        ),
+      );
+    } else {
+      _openFailedTimer?.cancel();
+      _openFailedTimer = Timer(openFailedRetry - elapsed, () {
+        _openFailedTimer = null;
+        _startOpenFailedTest(_activeHost);
+      });
+    }
+  }
+
+  static bool _allowAutoTraffic(DateTime now) {
+    final start = _autoTrafficWindowStart;
+    if (start == null ||
+        now.isBefore(start) ||
+        now.difference(start) >= autoTrafficWindow) {
+      _autoTrafficWindowStart = now;
+      _autoTrafficBytes = 0;
+    }
+    return _autoTrafficBytes < autoTrafficAllowance;
   }
 
   /// 播放器实例释放时调用，避免静态回调继续指向已释放的控制器
@@ -297,6 +342,8 @@ abstract final class AutoCdn {
     _probeAudioUrls = null;
     _activeHost = null;
     _pendingOpenFailed = false;
+    _openFailedTimer?.cancel();
+    _openFailedTimer = null;
     _resetStallState();
   }
 
@@ -329,24 +376,15 @@ abstract final class AutoCdn {
   }
 
   static bool _canTrigger(_Trigger trigger, DateTime now) {
-    if (trigger == _Trigger.startup) {
-      return true;
-    }
     final last = _lastAttempt;
-    if (trigger == _Trigger.openFailed) {
-      final failedAt = _lastOpenFailedAttempt;
-      return failedAt == null || now.difference(failedAt) >= openFailedRetry;
-    }
     if (last == null) {
       return true;
     }
     final elapsed = now.difference(last);
     return switch (trigger) {
-      _Trigger.stall => elapsed >= cooldown,
-      _Trigger.openFailed => true,
-      _Trigger.startup => true,
-      _Trigger.network => true,
-      _Trigger.manual => true,
+      // 冷启动本身不应被后台重试放大；失败重试与网络唤醒使用同一个冷却期。
+      _Trigger.stall || _Trigger.openFailed || _Trigger.startup ||
+      _Trigger.network || _Trigger.manual => elapsed >= cooldown,
     };
   }
 
@@ -361,7 +399,10 @@ abstract final class AutoCdn {
       return;
     }
     final now = DateTime.now();
-    if (!force && !_canTrigger(trigger, now)) {
+    if (!_canTrigger(trigger, now)) {
+      return;
+    }
+    if (!_allowAutoTraffic(now)) {
       return;
     }
     _running = true;
@@ -373,6 +414,7 @@ abstract final class AutoCdn {
         _lastOpenFailedAttempt = now;
       }
     }
+    final budget = DownloadBudget(autoTrafficAllowance);
     CdnSpeedTester? screener;
     CdnSpeedTester? finalTester;
     try {
@@ -390,6 +432,7 @@ abstract final class AutoCdn {
         maxBytes: screenSampleBytes,
         maxDuration: screenSampleDuration,
         timeout: screenTimeout,
+        budget: budget,
       );
       final host = currentHost ?? VideoUtils.autoCdnHost;
       // 优先实测当前视频/音频的真实签名地址；只有拿不到播放器当前源时
@@ -435,6 +478,7 @@ abstract final class AutoCdn {
           maxBytes: finalSampleBytes,
           maxDuration: finalSampleDuration,
           timeout: finalTimeout,
+          budget: budget,
         );
         final finals = await _measureAll(
           finalTester,
@@ -477,21 +521,13 @@ abstract final class AutoCdn {
         debugPrint('auto cdn switch failed: $e');
       }
     } finally {
+      _autoTrafficBytes += budget.usedBytes;
       finalTester?.dispose();
       screener?.dispose();
       _running = false;
-      if (_pendingOpenFailed) {
+      if (_pendingOpenFailed && _allowAutoTraffic(DateTime.now())) {
         _pendingOpenFailed = false;
-        // 真实播放失败优先于冷却时间：当前轮一结束立刻补测。
-        unawaited(
-          _runTest(
-            trigger: _Trigger.openFailed,
-            notify: true,
-            reload: true,
-            currentHost: _activeHost,
-            force: true,
-          ),
-        );
+        _startOpenFailedTest(_activeHost);
       }
     }
   }

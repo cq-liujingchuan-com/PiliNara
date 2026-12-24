@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show HttpHeaders, HttpStatus;
 import 'dart:typed_data';
 
 import 'package:PiliPlus/http/browser_ua.dart';
@@ -7,6 +8,7 @@ import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
+import 'package:PiliPlus/utils/download_budget.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
@@ -45,17 +47,33 @@ final class CdnSpeedResult {
 class CdnSpeedTester {
   CdnSpeedTester({
     this.sample,
-    this.maxBytes = 2 * 1024 * 1024,
+    int? maxBytes,
     this.maxDuration = const Duration(seconds: 5),
     this.timeout = const Duration(seconds: 15),
-  });
+    DownloadBudget? budget,
+  }) : maxBytes = maxBytes ?? _defaultMaxBytes,
+       budget = budget ??
+           DownloadBudget((maxBytes ?? _defaultMaxBytes) * _defaultRuns) {
+    if (this.maxBytes <= 0) throw ArgumentError.value(maxBytes, 'maxBytes');
+  }
+
+  static const int _defaultMaxBytes = 2 * 1024 * 1024;
+
+  /// 不传共享预算时，一个测速器实例最多可测的运行次数；对话框逐节点测速
+  /// 可远超这个数，调用方应自行复用预算或新建测速器。
+  static const int _defaultRuns = 32;
 
   BaseItem? sample;
   final int maxBytes;
   final Duration maxDuration;
   final Duration timeout;
+
+  /// 同一轮所有测速器共享的硬预算；自动选路会显式传入，预算耗尽后
+  /// 即使还有并发工作线程也不会再发请求。
+  final DownloadBudget budget;
   Dio? _dio;
   final List<CancelToken> _tokens = [];
+  bool _disposed = false;
   static const int _stallGapUs = 250 * 1000;
 
   Dio get dio => _dio ??= Dio(
@@ -92,6 +110,7 @@ class CdnSpeedTester {
   /// 吞吐从发起请求时计时（含建连/TTFB）；相邻分块间隔超过 250ms 记为停顿，
   /// 综合分按停顿占比额外扣分。用流式读取，读够即断开，不缓存整段响应。
   Future<CdnSpeedResult> _run(String url) async {
+    if (_disposed || budget.exhausted) return CdnSpeedResult.fail;
     final token = CancelToken();
     _tokens.add(token);
     int received = 0;
@@ -135,9 +154,19 @@ class CdnSpeedTester {
         cancelToken: token,
         options: Options(
           responseType: ResponseType.stream,
-          headers: const {'accept-encoding': 'identity'},
+          // 明确只要样本区间。只靠读到 maxBytes 后取消订阅并不可靠：部分
+          // 移动端适配器无法及时中断底层传输，服务端会继续把整段视频推完。
+          headers: {
+            'accept-encoding': 'identity',
+            HttpHeaders.rangeHeader:
+                'bytes=0-${maxBytes - 1}',
+          },
         ),
       );
+      if (response.statusCode != HttpStatus.partialContent) {
+        // 不支持 Range 的节点拒绝测速，否则口子一开就可能下载整段视频。
+        return CdnSpeedResult.fail;
+      }
       final contentType = response.headers
           .value(Headers.contentTypeHeader)
           ?.toLowerCase();
@@ -166,6 +195,9 @@ class CdnSpeedTester {
         sub = null;
         if (current != null) unawaited(current.cancel());
         completer.complete(value ?? CdnSpeedResult.fail);
+        // 取消订阅在部分适配器上只是停收数据，底层 socket 仍可能继续收包。
+        // 同时取消 Dio 请求，让传输层关闭连接，服务端才会停止推送。
+        if (!token.isCancelled) token.cancel('测速样本已结束');
       }
 
       timer = Timer(maxDuration, () {
@@ -175,6 +207,11 @@ class CdnSpeedTester {
       });
       sub = body.stream.listen(
         (chunk) {
+          // 要在解析前记账：HTML 错页、超长数据同样是已消耗的移动流量。
+          if (!budget.consume(chunk.length)) {
+            finish(const CdnSpeedResult(null, '测速达到流量上限'));
+            return;
+          }
           if (!headChecked) {
             headChecked = true;
             // 服务端没带 content-type 时兜底：首个非空白字节是 '<' 说明是
@@ -317,6 +354,7 @@ class CdnSpeedTester {
   }
 
   void dispose() {
+    _disposed = true;
     for (final token in List.of(_tokens)) {
       token.cancel();
     }

@@ -130,16 +130,16 @@ Future<void> main() async {
     }
   });
 
-  // 4. 上游忽略 Range 返回 200：整条按单连接透传，不破坏播放
-  await check('upstream-ignores-range-fallback', () async {
+  // 4. 上游忽略 Range 返回 200：拆流必须拒绝，不能把整个视频灌给播放器。
+  await check('upstream-ignores-range-rejected', () async {
     final server = MockCdn(data)..ignoreRange = true;
     await server.start();
     final acc = CdnAccelerator(connections: 4, chunkSize: 1024 * 1024);
     try {
       await acc.start();
       final result = await fetch(acc.rewrite(server.url));
-      expect(result.status == 200, 'status ${result.status}');
-      expect(sameBytes(result.body, data), 'body mismatch');
+      expect(result.status == 502, 'status ${result.status}');
+      expect(result.body.isEmpty, 'body should be empty, got ${result.body.length}');
       expect(server.requests == 1, 'requests ${server.requests}');
     } finally {
       await acc.stop();

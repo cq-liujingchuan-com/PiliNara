@@ -74,9 +74,9 @@ List<SettingsModel> get videoSettings => [
   const SwitchModel(
     title: '多线程拉流加速',
     subtitle:
-        '点播视频由本机代理拆成 4 路并发向 CDN 拉取，再按顺序交给播放器，'
-        '单连接被限速时能明显跑快；直播与纯音频不生效。'
-        '开关后重新打开视频生效，若播放异常可关闭。',
+        '点播由本机代理拆成最多 8 路按需向 CDN 拉取，再按顺序交给播放器；'
+        '全进程共享限速，退出播放即停止拉取。直播与纯音频不走分片。'
+        '修改后重新打开视频生效；若播放卡顿可关闭。',
     leading: Icon(Icons.bolt_outlined),
     setKey: SettingBoxKey.cdnAccel,
     defaultVal: true,

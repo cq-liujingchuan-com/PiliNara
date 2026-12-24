@@ -12,9 +12,15 @@ import 'dart:io';
 /// 「一次读整个文件」换成「并发读多个区间」。
 ///
 /// 安全回退：
-/// - 上游不支持 Range（返回 200）或区间响应不合法时，按单连接原样透传；
+/// - 拆流请求若遇到上游忽略 Range、返回 200 或区间不合法，在向播放器
+///   发送响应头前直接返回 502 并断开上游，绝不把整个文件当作小分片转发；
+/// - 原请求本身是超过一片的合法单区间时才拆分；小范围、后缀范围、多段
+///   Range、并发数为 1 及音频单连接请求保持原样透传；
 /// - 本地端口绑定失败时 [rewrite] 返回原地址，播放完全不受影响；
-/// - 分片失败自动重试，仍失败则中断下游，由播放器的重连/自动 CDN 兜底。
+/// - 分片失败自动重试；在响应头未发出前首片失败则返回 502，正文已开始
+///   写出后失败则从尚未写出的绝对位置单连接补齐，再失败才交给播放器重连；
+/// - 只接收请求区间内的字节，收满立即停止；下游取消时立刻断开上游，
+///   绝不把剩余响应 drain 掉；所有加速流量还受全进程令牌桶限速。
 ///
 /// 仅依赖 dart:io，便于脱离 Flutter 单独验证。
 class CdnAccelerator {
@@ -25,6 +31,8 @@ class CdnAccelerator {
     this.chunkSize = 1024 * 1024,
     this.userAgent = _defaultUserAgent,
     this.referer = _defaultReferer,
+    this.rateBytesPerSecond = 4 * 1024 * 1024,
+    this.burstBytes = 8 * 1024 * 1024,
   });
 
   static const String _defaultUserAgent =
@@ -42,6 +50,17 @@ class CdnAccelerator {
 
   final String userAgent;
   final String referer;
+
+  /// 全进程所有加速请求共享的持续速率与突发额度（字节）。正常播放时
+  /// 预取窗口只有 [connections] × [chunkSize]，不会触碰令牌桶；异常重连、
+  /// 重复请求或上游超发时，它给流量设一个不可绕过的上限。
+  final int rateBytesPerSecond;
+  final int burstBytes;
+
+  late final _TrafficPacer _traffic = _TrafficPacer(
+    rateBytesPerSecond: rateBytesPerSecond,
+    burstBytes: burstBytes,
+  );
 
   /// 单次等待响应头 / 等待下一块数据的上限。
   static const Duration _headerTimeout = Duration(seconds: 10);
@@ -165,7 +184,7 @@ class CdnAccelerator {
         await _proxySimple(request, url, rawRange);
         return;
       }
-      await _relaySplit(request, url, start, requestedEnd, rawRange);
+      await _relaySplit(request, url, start, requestedEnd);
     } catch (_) {
       try {
         await response.close();
@@ -184,7 +203,8 @@ class CdnAccelerator {
       upstream = await _open(url, 'HEAD', rawRange);
       response.statusCode = upstream.statusCode;
       _copyResponseHeaders(upstream, response);
-      await upstream.drain<void>();
+      // HEAD 没有正文；不等 drain，立即释放连接。
+      await _drainQuietly(upstream);
       await response.close();
     } catch (_) {
       await _drainQuietly(upstream);
@@ -200,23 +220,25 @@ class CdnAccelerator {
     String method,
     String? range,
   ) async {
-    final request = await _httpClient
-        .openUrl(method, Uri.parse(url))
-        .timeout(_headerTimeout);
-    request
-      ..followRedirects = true
-      ..maxRedirects = 5
-      ..headers.set(HttpHeaders.userAgentHeader, userAgent)
-      ..headers.set(HttpHeaders.refererHeader, referer)
-      ..headers.set(HttpHeaders.acceptHeader, '*/*')
-      ..headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-    if (range != null) {
-      request.headers.set(HttpHeaders.rangeHeader, range);
-    }
+    HttpClientRequest? request;
     try {
+      request = (await _httpClient
+          .openUrl(method, Uri.parse(url))
+          .timeout(_headerTimeout))
+        ..followRedirects = true
+        ..maxRedirects = 5
+        ..headers.set(HttpHeaders.userAgentHeader, userAgent)
+        ..headers.set(HttpHeaders.refererHeader, referer)
+        ..headers.set(HttpHeaders.acceptHeader, '*/*')
+        ..headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      if (range != null) {
+        request.headers.set(HttpHeaders.rangeHeader, range);
+      }
       return await request.close().timeout(_headerTimeout);
-    } on TimeoutException {
-      request.abort();
+    } catch (_) {
+      // 建连/等响应头超时、取消或出错都要真正断开，而不是留下一个
+      // 稍后才连上的请求在后台下载完整视频。
+      request?.abort();
       rethrow;
     }
   }
@@ -287,7 +309,6 @@ class CdnAccelerator {
     String url,
     int start,
     int? requestedEnd,
-    String? rawRange,
   ) async {
     final response = request.response;
     final firstEnd =
@@ -298,8 +319,12 @@ class CdnAccelerator {
     try {
       first = await _open(url, 'GET', 'bytes=$start-$firstEnd');
     } catch (_) {
-      // 连第一片都拉不到：退回普通单连接透传，由上游返回真实状态。
-      await _proxySimple(request, url, rawRange);
+      // 连第一片都拉不到。不要退回无 Range 的整文件请求：播放器会重试，
+      // 而这里再拉一次完整资源正是流量放大的入口。
+      response.statusCode = HttpStatus.badGateway;
+      try {
+        await response.close();
+      } catch (_) {}
       return;
     }
     final contentRange = _parseContentRange(
@@ -309,17 +334,13 @@ class CdnAccelerator {
         contentRange == null ||
         contentRange.total == null ||
         contentRange.start != start) {
-      // 上游忽略 Range / 返回 200 / 区间不合法：整条按单连接透传。
-      response.statusCode = first.statusCode;
-      _copyResponseHeaders(first, response);
-      response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+      // 上游忽略 Range / 返回 200 / 区间不合法。响应头还没发给播放器，
+      // 直接拒绝并断开上游；绝不能把整个资源当成小分片灌给下游。
+      await _drainQuietly(first);
+      response.statusCode = HttpStatus.badGateway;
       try {
-        await _pipe(first, response);
-      } catch (_) {
-        try {
-          await response.close();
-        } catch (_) {}
-      }
+        await response.close();
+      } catch (_) {}
       return;
     }
     final total = contentRange.total!;
@@ -379,8 +400,9 @@ class CdnAccelerator {
       if (fatal != null || downstreamBroken) return;
       fatal = error;
       for (final job in active) {
-        job.cancelled = true;
-        job.wake();
+        job
+          ..cancelled = true
+          ..wake();
       }
     }
 
@@ -434,8 +456,9 @@ class CdnAccelerator {
       return;
     } catch (_) {
       for (final job in active) {
-        job.cancelled = true;
-        job.wake();
+        job
+          ..cancelled = true
+          ..wake();
       }
       active.clear();
     }
@@ -455,6 +478,7 @@ class CdnAccelerator {
     HttpResponse downstream,
   ) async {
     await for (final data in upstream.timeout(_idleTimeout)) {
+      await _traffic.take(data.length);
       downstream.add(data);
       await downstream.flush();
     }
@@ -481,11 +505,8 @@ class CdnAccelerator {
       var progressed = false;
       var expected = 0;
       try {
-        if (upstream == null) {
-          upstream = await _open(url, 'GET', 'bytes=$from-$to');
-        }
+        upstream ??= await _open(url, 'GET', 'bytes=$from-$to');
         if (job.cancelled) {
-          await _drainQuietly(upstream);
           return;
         }
         if (upstream.statusCode != HttpStatus.partialContent) {
@@ -508,19 +529,29 @@ class CdnAccelerator {
         await for (final data in upstream.timeout(_idleTimeout)) {
           if (job.cancelled) break;
           if (data.isEmpty) continue;
-          if (expected == 0) continue;
+          if (expected == 0) {
+            throw const HttpException('upstream exceeded range');
+          }
           final List<int> piece = data.length > expected
               ? data.sublist(0, expected)
               : data;
-          job.push(piece);
-          job.pos += piece.length;
+          await _traffic.take(piece.length);
+          if (job.cancelled) break;
+          job
+            ..push(piece)
+            ..pos += piece.length;
           expected -= piece.length;
           progressed = true;
           failures = 0;
-          // 读满后继续把响应流读到结束，连接才会回到 HttpClient 池里复用；
-          // 提前 break 会取消订阅并关闭 TLS 连接，下一片又要重新握手。
+          // 收满请求区间立即停止读取。不要为了复用池连接继续读到结束：
+          // 服务端可能忽略 Range 或提前推来整个文件，drain 会把它们全部算作
+          // 流量。复用连接远不如这里及时断开重要。
+          if (expected == 0) break;
         }
-        if (job.cancelled) return;
+        if (job.cancelled) {
+          await _drainQuietly(upstream);
+          return;
+        }
         if (expected > 0) {
           throw const HttpException('short chunk');
         }
@@ -580,10 +611,13 @@ class CdnAccelerator {
           }
           await for (final data in upstream.timeout(_idleTimeout)) {
             if (data.isEmpty) continue;
-            if (expected == 0) continue;
+            if (expected == 0) {
+              throw const HttpException('upstream exceeded range');
+            }
             final List<int> piece = data.length > expected
                 ? data.sublist(0, expected)
                 : data;
+            await _traffic.take(piece.length);
             try {
               response.add(piece);
               await response.flush();
@@ -595,6 +629,8 @@ class CdnAccelerator {
             expected -= piece.length;
             progressed = true;
             failures = 0;
+            // 同样收满就停，不为了连接复用把响应读完。
+            if (expected == 0) break;
           }
           if (downstreamBroken) return;
           if (expected > 0) {
@@ -626,7 +662,9 @@ class CdnAccelerator {
   Future<void> _drainQuietly(HttpClientResponse? response) async {
     if (response == null) return;
     try {
-      await response.drain<void>();
+      // 取消订阅会关闭响应体并断开连接。drain 相反，会主动把剩余正文
+      // 全部读进内存再丢弃——对视频来说这等于白烧几百 MB 甚至几个 GB。
+      await response.listen(null).cancel();
     } catch (_) {}
   }
 
@@ -747,4 +785,54 @@ final class _ByteRange {
   /// null 表示后缀区间（`bytes=-N`），此时不拆分、直接透传。
   final int? start;
   final int? end;
+}
+
+/// 全进程共享的令牌桶。上游数据既写入分片缓冲也写回下游，两者都先取
+/// 令牌、再处理数据：即使上层出现异常重连/重复请求，持续流量也受限于
+/// [rateBytesPerSecond]。默认 4MiB/s（约 32Mbps）+ 8MiB 突发，覆盖手机端
+/// 常规视频码率，同时把失控耗时从“几分钟数 GB”压到可解释的量级。
+final class _TrafficPacer {
+  _TrafficPacer({
+    required this.rateBytesPerSecond,
+    required this.burstBytes,
+  }) : _tokens = burstBytes.toDouble() {
+    if (rateBytesPerSecond <= 0 || burstBytes <= 0) {
+      throw ArgumentError('限速与突发额度必须大于 0');
+    }
+    _clock.start();
+  }
+
+  final int rateBytesPerSecond;
+  final int burstBytes;
+  final Stopwatch _clock = Stopwatch();
+  double _tokens;
+  int _lastElapsed = 0;
+
+  void _refill() {
+    final now = _clock.elapsedMicroseconds;
+    final elapsed = now - _lastElapsed;
+    if (elapsed <= 0) return;
+    _lastElapsed = now;
+    final added = rateBytesPerSecond * elapsed / 1000000;
+    _tokens += added;
+    if (_tokens > burstBytes) _tokens = burstBytes.toDouble();
+  }
+
+  Future<void> take(int bytes) async {
+    var remaining = bytes;
+    while (remaining > 0) {
+      final allowance = remaining < burstBytes ? remaining : burstBytes;
+      while (true) {
+        _refill();
+        if (_tokens >= allowance) {
+          _tokens -= allowance;
+          remaining -= allowance;
+          break;
+        }
+        final missing = allowance - _tokens;
+        final micros = (missing * 1000000 / rateBytesPerSecond).ceil();
+        await Future<void>.delayed(Duration(microseconds: micros < 1 ? 1 : micros));
+      }
+    }
+  }
 }
