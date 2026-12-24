@@ -1362,7 +1362,7 @@ abstract final class Pref {
       _setting.get(SettingBoxKey.enableSystemProxy, defaultValue: false);
 
   static bool get enableHttp2 =>
-      _setting.get(SettingBoxKey.enableHttp2, defaultValue: false);
+      _setting.get(SettingBoxKey.enableHttp2, defaultValue: true);
 
   static ReplySortType get replySortType =>
       ReplySortType.values[_setting.get(
@@ -1477,9 +1477,15 @@ abstract final class Pref {
   static double get liveBufferSec =>
       _setting.get(SettingBoxKey.liveBufferSec, defaultValue: 0.0);
 
-  static Map<String, String> initBuffer([double playbackSpeed = 1.0]) {
-    final bufSec = Pref.bufferSec * playbackSpeed;
-    final bufSiz = (Pref.bufferSize * 0x100000).toStringAsFixed(0);
+  /// 蜂窝网络下把前向缓冲适度放大（时长与大小各 ×1.5），吸收移动网络抖动；
+  /// 只是把同一份要播放的流提前读一点，不会多下载没看的内容。WiFi 保持用户设定。
+  static Map<String, String> initBuffer([
+    double playbackSpeed = 1.0,
+    String? network,
+  ]) {
+    final factor = network == 'cell' ? 1.5 : 1.0;
+    final bufSec = Pref.bufferSec * playbackSpeed * factor;
+    final bufSiz = (Pref.bufferSize * factor * 0x100000).toStringAsFixed(0);
     return {
       'cache': 'yes',
       'cache-secs': bufSec.toStringAsFixed(3),

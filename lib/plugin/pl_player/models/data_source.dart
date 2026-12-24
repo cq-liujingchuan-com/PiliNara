@@ -12,10 +12,18 @@ sealed class DataSource {
 }
 
 class NetworkSource extends DataSource {
+  /// 官方返回的完整候选列表（baseUrl + backupUrl），第一位是官方首选。
+  /// 为空时退化为只有 [videoSource] 一个候选。
+  final List<String> videoCandidates;
+  final List<String> audioCandidates;
+
   NetworkSource({
     required super.videoSource,
     required super.audioSource,
-  });
+    List<String> videoCandidates = const [],
+    List<String> audioCandidates = const [],
+  }) : videoCandidates = List.unmodifiable(videoCandidates),
+       audioCandidates = List.unmodifiable(audioCandidates);
 }
 
 class FileSource extends DataSource {

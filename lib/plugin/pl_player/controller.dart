@@ -39,6 +39,7 @@ import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/asset_utils.dart';
+import 'package:PiliPlus/utils/cdn_health.dart';
 import 'package:PiliPlus/utils/desktop/window_controller.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
@@ -58,6 +59,7 @@ import 'package:PiliPlus/utils/utils.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:canvas_danmaku/canvas_danmaku.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/foundation.dart'
     show ValueNotifier, clampDouble, kDebugMode, visibleForTesting;
@@ -197,6 +199,23 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   late final tryLook = !Accounts.get(AccountType.video).isLogin && Pref.p1080;
 
   late DataSource dataSource;
+
+  // —— 被动 CDN 评分与自动换线（仅消费真实播放信号，不做任何探测下载）——
+  List<String> _rawVideoCandidates = const [];
+  List<String> _rawAudioCandidates = const [];
+  List<String> _videoCandidates = const [];
+  List<String> _audioCandidates = const [];
+  String? _activeVideoUrl;
+  String? _activeAudioUrl;
+  final Set<String> _triedUrls = {};
+  Map<String, String>? _lastExtras;
+  DateTime? _openStartedAt;
+  String? _openHost;
+  bool _openRecorded = false;
+  bool _failoverBusy = false;
+  Timer? _stallWatch;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  static const Duration _stallThreshold = Duration(seconds: 8);
 
   Timer? _timer;
 
@@ -1118,6 +1137,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       this.width = width;
       this.height = height;
       this.dataSource = dataSource;
+      await _prepareCdnCandidates(dataSource);
       _autoPlay = autoplay;
       // 初始化数据加载状态
       dataStatus.value = DataStatus.loading;
@@ -1295,11 +1315,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     player.setMediaHeader(userAgent: BrowserUa.pc, referer: HttpString.baseUrl);
 
     _startListeners(player);
+    _watchConnectivity();
 
     return player;
   }
 
-  late final buffer = Pref.initBuffer(_playbackSpeed.value);
+  // 按当前网络类型自适应：蜂窝下适度放大前向缓冲抗抖动，WiFi 保持用户设定。
+  Map<String, String> get buffer =>
+      Pref.initBuffer(_playbackSpeed.value, CdnHealth.network);
   late final liveBuffer = Pref.initLiveBuffer();
 
   // 配置播放器
@@ -1343,9 +1366,88 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       'vid': onlyPlayAudio.value ? 'no' : 'auto',
       'video-rotate': ?rotate?.toString(),
     };
+    _lastExtras = extras;
+    final audio = _selectedAudioSource();
+    if (audio != null && audio.isNotEmpty) {
+      audioFilterExtras(volume, map: extras);
+    }
+    final video = _buildMediaString();
 
-    String video = dataSource.videoSource;
-    if (dataSource.audioSource case final audio? when (audio.isNotEmpty)) {
+    assert(!isLive || seekTo == null);
+    _markOpenStart();
+    await player.open(
+      Media(
+        video,
+        start: _playbackResume?.pendingTarget ?? seekTo,
+        extras: extras.isEmpty ? null : extras,
+      ),
+      play: false,
+    );
+    applyVideoPictureParameters(player);
+  }
+
+  // —— 被动 CDN 评分与自动换线 ——
+
+  Future<void> _prepareCdnCandidates(DataSource ds) async {
+    _stallWatch?.cancel();
+    _stallWatch = null;
+    _triedUrls.clear();
+    _rawVideoCandidates = const [];
+    _rawAudioCandidates = const [];
+    _videoCandidates = const [];
+    _audioCandidates = const [];
+    _activeVideoUrl = null;
+    _activeAudioUrl = null;
+    _lastExtras = null;
+    _openStartedAt = null;
+    _openHost = null;
+    _openRecorded = false;
+    if (ds is! NetworkSource) return;
+    _rawVideoCandidates = ds.videoCandidates.isNotEmpty
+        ? ds.videoCandidates
+        : [ds.videoSource];
+    _rawAudioCandidates = ds.audioCandidates.isNotEmpty
+        ? ds.audioCandidates
+        : [if (ds.audioSource?.isNotEmpty == true) ds.audioSource!];
+    if (_rawVideoCandidates.length < 2 && _rawAudioCandidates.length < 2) {
+      // 单候选无需评分，仍刷新当前网络类型供缓冲自适应使用（不阻塞起播）。
+      CdnHealth.loadSync();
+      CdnHealth.refreshNetwork();
+      _activeVideoUrl = ds.videoSource;
+      _activeAudioUrl = ds.audioSource;
+      return;
+    }
+    // 只读本地评分 + 后台刷新网络类型：平台通道在单测/异常环境可能不回复，绝不能卡住 setDataSource。
+    CdnHealth.loadSync();
+    CdnHealth.refreshNetwork();
+    _videoCandidates = CdnHealth.rank(CdnHealth.network, _rawVideoCandidates);
+    _audioCandidates = CdnHealth.rank(CdnHealth.network, _rawAudioCandidates);
+    _activeVideoUrl = _videoCandidates.first;
+    _activeAudioUrl = _audioCandidates.isEmpty ? ds.audioSource : _audioCandidates.first;
+    _triedUrls.add(_activeVideoUrl!);
+    if (_activeAudioUrl != null && _activeAudioUrl!.isNotEmpty) {
+      _triedUrls.add(_activeAudioUrl!);
+    }
+  }
+
+  String? _selectedVideoSource() {
+    if (dataSource is NetworkSource) {
+      if (_activeVideoUrl != null) return _activeVideoUrl;
+    }
+    return dataSource.videoSource;
+  }
+
+  String? _selectedAudioSource() {
+    if (dataSource is NetworkSource) {
+      if (_activeAudioUrl != null) return _activeAudioUrl;
+    }
+    return dataSource.audioSource;
+  }
+
+  String _buildMediaString() {
+    final audio = _selectedAudioSource();
+    var video = _selectedVideoSource() ?? '';
+    if (audio != null && audio.isNotEmpty) {
       if (onlyPlayAudio.value) {
         video = audio;
       } else {
@@ -1359,19 +1461,166 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             // '!delay_open,media_type=audio;'
             '%${isFileSource ? utf8.encode(audio).length : audio.length}%$audio');
       }
-      audioFilterExtras(volume, map: extras);
     }
+    return video;
+  }
 
-    assert(!isLive || seekTo == null);
-    await player.open(
-      Media(
-        video,
-        start: _playbackResume?.pendingTarget ?? seekTo,
-        extras: extras.isEmpty ? null : extras,
-      ),
-      play: false,
+  String? _activeHost() {
+    final url = onlyPlayAudio.value ? _selectedAudioSource() : _selectedVideoSource();
+    if (url == null || url.isEmpty) return null;
+    return CdnHealth.hostOf(url);
+  }
+
+  void _markOpenStart() {
+    _openRecorded = false;
+    _openStartedAt = DateTime.now();
+    _openHost = _activeHost();
+  }
+
+  void _recordOpenSuccessIfNeeded() {
+    final started = _openStartedAt;
+    final host = _openHost;
+    if (_openRecorded || started == null || host == null) return;
+    _openRecorded = true;
+    final ms = DateTime.now().difference(started).inMilliseconds.toDouble();
+    CdnHealth.recordOpenSuccess(CdnHealth.network, host, ms);
+    _openStartedAt = null;
+  }
+
+  bool get _canFailover {
+    final ds = dataSource;
+    if (isLive || ds is! NetworkSource || _playerCount == 0) return false;
+    final raw = onlyPlayAudio.value ? _rawAudioCandidates : _rawVideoCandidates;
+    return raw.length > 1;
+  }
+
+  /// 播放失败或持续卡顿：把当前 host 记入被动评分，换到下一个未试过的候选并从当前进度续播。
+  /// 返回是否真的换了线。
+  Future<bool> _tryFailover({required bool stall}) async {
+    final player = _videoPlayerController;
+    if (player == null || _failoverBusy || _processing || !_canFailover) {
+      return false;
+    }
+    final audioOnly = onlyPlayAudio.value;
+    final raw = audioOnly ? _rawAudioCandidates : _rawVideoCandidates;
+    final active = audioOnly ? _activeAudioUrl : _activeVideoUrl;
+    final host = CdnHealth.hostOf(active ?? '');
+    if (stall) {
+      CdnHealth.recordStall(CdnHealth.network, host);
+    } else {
+      CdnHealth.recordFailure(CdnHealth.network, host);
+    }
+    String? next;
+    for (final url in CdnHealth.rank(CdnHealth.network, raw)) {
+      if (!_triedUrls.contains(url)) {
+        next = url;
+        break;
+      }
+    }
+    if (next == null) return false;
+    final extras = _lastExtras;
+    if (extras == null) return false;
+    _failoverBusy = true;
+    try {
+      _triedUrls.add(next);
+      if (audioOnly) {
+        _activeAudioUrl = next;
+      } else {
+        _activeVideoUrl = next;
+      }
+      final pos = _nativePosition ?? player.state.position;
+      _markOpenStart();
+      await player.open(
+        Media(
+          _buildMediaString(),
+          start: pos > Duration.zero ? pos : null,
+          extras: extras.isEmpty ? null : extras,
+        ),
+        play: true,
+      );
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      _failoverBusy = false;
+    }
+  }
+
+  void _armStallWatch() {
+    if (!_canFailover) return;
+    _stallWatch?.cancel();
+    _stallWatch = Timer(_stallThreshold, () {
+      if (!isBuffering.value || playerStatus.isCompleted || _processing) return;
+      if (_failoverBusy) return;
+      unawaited(_tryFailover(stall: true));
+    });
+  }
+
+  void _cancelStallWatch() {
+    _stallWatch?.cancel();
+    _stallWatch = null;
+  }
+
+  /// 网络类型变化（WiFi ↔ 蜂窝）：旧连接已失效，按新网络重新排序候选并从当前进度重连。
+  Future<void> _reconnectForNetworkChange() async {
+    final player = _videoPlayerController;
+    final ds = dataSource;
+    if (player == null || isLive || ds is! NetworkSource) return;
+    if (_playerCount == 0 || _processing || _failoverBusy) return;
+    if (!playerStatus.isPlaying && !isBuffering.value) return;
+    final pos = _nativePosition ?? player.state.position;
+    _triedUrls.clear();
+    _videoCandidates = CdnHealth.rank(CdnHealth.network, _rawVideoCandidates);
+    _audioCandidates = CdnHealth.rank(CdnHealth.network, _rawAudioCandidates);
+    _activeVideoUrl = _videoCandidates.isEmpty ? ds.videoSource : _videoCandidates.first;
+    _activeAudioUrl = _audioCandidates.isEmpty ? ds.audioSource : _audioCandidates.first;
+    _triedUrls.add(_activeVideoUrl!);
+    if (_activeAudioUrl != null && _activeAudioUrl!.isNotEmpty) {
+      _triedUrls.add(_activeAudioUrl!);
+    }
+    final extras = _lastExtras;
+    if (extras == null) return;
+    _failoverBusy = true;
+    try {
+      _markOpenStart();
+      await player.open(
+        Media(
+          _buildMediaString(),
+          start: pos > Duration.zero ? pos : null,
+          extras: extras.isEmpty ? null : extras,
+        ),
+        play: true,
+      );
+    } catch (_) {
+    } finally {
+      _failoverBusy = false;
+    }
+  }
+
+  void _watchConnectivity() {
+    _connectivitySub ??= Connectivity().onConnectivityChanged.listen((results) async {
+      final next = CdnHealth.normalizeResults(results);
+      if (next == CdnHealth.network) return;
+      await CdnHealth.currentNetwork();
+      await _reconnectForNetworkChange();
+    });
+  }
+
+  void _scheduleOpenFailureHint() {
+    EasyThrottle.throttle(
+      'controllerStream.error.listen',
+      const Duration(milliseconds: 10000),
+      () => Timer(const Duration(milliseconds: 3000), () {
+        if (isBuffering.value && buffered.value == 0) {
+          final (message, displayTime) = VideoUtils.openFailureHint();
+          SmartDialog.showToast(
+            message,
+            displayTime: displayTime,
+          );
+          refreshPlayer();
+        }
+      }),
     );
-    applyVideoPictureParameters(player);
   }
 
   Future<void>? refreshPlayer() {
@@ -1453,6 +1702,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       stream.playing.listen((bool playing) {
         if (playing) {
           playerStatus = .playing;
+          _recordOpenSuccessIfNeeded();
+          _cancelStallWatch();
           _stopWakeLockTimer();
           _updatePlaybackState();
           WakelockPlus.enable();
@@ -1524,6 +1775,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }),
       stream.buffering.listen((bool buffering) {
         isBuffering.value = buffering;
+        if (buffering) {
+          _armStallWatch();
+        } else {
+          _cancelStallWatch();
+        }
         if (!playerStatus.isCompleted) {
           _stopWakeLockTimer();
           _updatePlaybackState();
@@ -1558,26 +1814,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             //tcp: ffurl_read returned 0xdfb9b0bb
             //tcp: ffurl_read returned 0xffffff99
             event.startsWith('tcp: ffurl_read returned ')) {
-          EasyThrottle.throttle(
-            'controllerStream.error.listen',
-            const Duration(milliseconds: 10000),
-            () => Timer(const Duration(milliseconds: 3000), () {
-              // if (kDebugMode) {
-              //   debugPrint("isBuffering.value: ${isBuffering.value}");
-              // }
-              // if (kDebugMode) {
-              //   debugPrint("_buffered.value: ${_buffered.value}");
-              // }
-              if (isBuffering.value && buffered.value == 0) {
-                final (message, displayTime) = VideoUtils.openFailureHint();
-                SmartDialog.showToast(
-                  message,
-                  displayTime: displayTime,
-                );
-                refreshPlayer();
-              }
-            }),
-          );
+          if (_canFailover) {
+            // 有备用 CDN：先自动换线，全部候选都失败才走原来的提示 + 刷新逻辑。
+            unawaited(
+              _tryFailover(stall: false).then((switched) {
+                if (!switched) _scheduleOpenFailureHint();
+              }),
+            );
+          } else {
+            _scheduleOpenFailureHint();
+          }
         } else if (event.startsWith('Could not open codec')) {
           SmartDialog.showToast('无法加载解码器, $event，可能会切换至软解');
         } else if (!onlyPlayAudio.value) {
@@ -2875,6 +3121,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _positionListeners.clear();
     _statusListeners.clear();
     _stopWakeLockTimer();
+    _cancelStallWatch();
+    _connectivitySub?.cancel();
+    _connectivitySub = null;
     WakelockPlus.disable();
     if (kDebugMode) {
       debugPrint('dispose player');

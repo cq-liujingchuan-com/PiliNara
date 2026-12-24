@@ -182,6 +182,10 @@ class VideoDetailController extends GetxController
   late VideoItem firstVideo;
   String? videoUrl;
   String? audioUrl;
+
+  /// 官方返回的完整候选列表（baseUrl + backupUrl），供播放器做被动评分与故障换线。
+  List<String> videoCandidates = const [];
+  List<String> audioCandidates = const [];
   Duration? defaultST;
   PlaybackResume _playbackResume = PlaybackResume();
   Future<LoadingState<PlayInfoData>>? _playInfoFuture;
@@ -1009,6 +1013,7 @@ class VideoDetailController extends GetxController
       ..buffered.value = 0;
 
     firstVideo = findVideoByQa(currentVideoQa.code, setCodecs: true);
+    videoCandidates = List.of(firstVideo.playUrls);
     videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
 
     /// 根据currentAudioQa 重新设置audioUrl
@@ -1017,6 +1022,7 @@ class VideoDetailController extends GetxController
         (i) => i.id == currentAudioQa!.code,
         orElse: () => data.dash!.audio!.first,
       );
+      audioCandidates = List.of(firstAudio.playUrls);
       audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
     }
 
@@ -1072,6 +1078,8 @@ class VideoDetailController extends GetxController
           : NetworkSource(
               videoSource: videoUrl!,
               audioSource: audioUrl,
+              videoCandidates: videoCandidates,
+              audioCandidates: audioCandidates,
             ),
       seekTo: seek,
       playbackResume: _playbackResume,
@@ -1336,6 +1344,8 @@ class VideoDetailController extends GetxController
           } else {
             videoUrl = VideoUtils.getCdnUrl(durl.single.playUrls);
           }
+          videoCandidates = const [];
+          audioCandidates = const [];
 
           audioUrl = '';
 
@@ -1402,6 +1412,7 @@ class VideoDetailController extends GetxController
       currentDecodeFormats = targetDecode;
       currentVideoQa.value = VideoQuality.fromCode(targetQuality);
       _setVideoHeight();
+      videoCandidates = List.of(firstVideo.playUrls);
       videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
 
       AudioItem? firstAudio;
@@ -1411,9 +1422,11 @@ class VideoDetailController extends GetxController
           audioList,
           plPlayerController.cacheAudioQa,
         );
+        audioCandidates = List.of(firstAudio.playUrls);
         audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
         currentAudioQa = AudioQuality.fromCode(firstAudio.id);
       } else {
+        audioCandidates = const [];
         audioUrl = '';
       }
       if (reinitializePlayer) {
@@ -2023,6 +2036,8 @@ class VideoDetailController extends GetxController
     defaultST = null;
     videoUrl = null;
     audioUrl = null;
+    videoCandidates = const [];
+    audioCandidates = const [];
 
     // danmaku
     savedDanmaku = null;
@@ -2414,6 +2429,9 @@ class VideoDetailController extends GetxController
               Get.back();
               this.videoUrl = videoUrl;
               this.audioUrl = audioUrl;
+              // 手动改过地址后不再使用旧候选做自动换线。
+              this.videoCandidates = const [];
+              this.audioCandidates = const [];
               playerInit();
             },
             child: const Text('确定'),
