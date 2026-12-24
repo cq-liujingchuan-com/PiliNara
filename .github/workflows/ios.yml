@@ -167,6 +167,17 @@ jobs:
         shell: pwsh
         run: lib/scripts/patch.ps1 iOS
 
+      - name: Clean stale Xcode build cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 自托管 Mac 的 Xcode DerivedData 会跨运行复用。Flutter SDK/引擎升级后，
+          # 旧的 Swift 显式预编译模块仍指向上一版 Flutter.framework 头文件，xcodebuild 会报
+          # "FlutterPlugin.h has been modified since the module file ... was built"。
+          # 只清 Runner 的 DerivedData 与设备产物，不动 ios/Pods 和 pub 缓存，避免重复 pod install。
+          rm -rf "$HOME/Library/Developer/Xcode/DerivedData"/Runner-*
+          rm -rf build/ios/Release-iphoneos
+
       - name: Build iOS
         shell: bash
         # Probe mirrors 写进 GITHUB_ENV 的 url.<mirror>/https://github.com/.insteadOf 会被
