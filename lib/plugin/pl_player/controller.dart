@@ -1994,6 +1994,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Future<void> resumeForInAppPipHandoff() async {
     final player = _videoPlayerController;
     if (player == null) return;
+    // 退场时的暂停会把音频会话置为 inactive；先激活并等它落定再驱动原生播放，
+    // 否则播放命令可能在音频会话尚未恢复时被系统吞掉，小窗一直停在暂停态。
+    await audioSessionHandler?.setActive(true);
     await player.play();
     audioSessionHandler?.setActive(true);
     playerStatus = PlayerStatus.playing;
@@ -2023,6 +2026,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 暂停播放
   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
+    if (isInterrupt) {
+      // 音频打断等系统暂停不能被小窗交接看护误当成退场暂停而自动续播。
+      PipOverlayService.onPipExternalPause();
+    }
     await _videoPlayerController?.pause();
     playerStatus = .paused;
 

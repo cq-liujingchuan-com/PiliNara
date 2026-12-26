@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/services/pip_overlay_service.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:audio_session/audio_session.dart';
@@ -50,6 +51,7 @@ class AudioSessionHandler {
     _session.interruptionEventStream.listen(_onInterrupted);
     _session.becomingNoisyEventStream.listen((_) {
       _resume = null;
+      PipOverlayService.onPipExternalPause();
       final onPause = videoPlayerServiceHandler?.onPause;
       if (onPause != null) {
         onPause();
@@ -70,6 +72,7 @@ class AudioSessionHandler {
       return;
     }
     if (event.begin) {
+      PipOverlayService.onPipExternalPause();
       if (Pref.mixWithOthers &&
           (event.type == AudioInterruptionType.pause || Platform.isAndroid)) {
         return;

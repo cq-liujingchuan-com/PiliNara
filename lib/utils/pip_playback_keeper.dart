@@ -10,7 +10,8 @@ typedef PipPlaybackResume = Future<void> Function();
 /// is already visible, pausing playback natively. The Dart status may even
 /// still say `playing` at that point, so checking [PlayerStatus] once in the
 /// next frame is not enough. This keeper watches the *actual* playback state
-/// for the short hand-off window and reasserts the explicit play intent.
+/// and keeps watching for as long as the PiP session keeps the explicit play
+/// intent (a late teardown pause can land well after the route animation).
 class PipPlaybackKeeper {
   PipPlaybackKeeper({
     required this.isOwner,
@@ -19,6 +20,7 @@ class PipPlaybackKeeper {
     required this.resume,
     bool Function()? isForeground,
     this.schedule = defaultSchedule,
+    this.repeatInterval,
   }) : isForeground = isForeground ?? _alwaysForeground;
 
   /// Covers the whole route teardown, not just one animation: the popped
@@ -54,6 +56,11 @@ class PipPlaybackKeeper {
   final PipPlaybackProbe isForeground;
   final List<Duration> schedule;
 
+  /// When non-null, observation continues after [schedule] with this interval
+  /// until ownership is lost, the app leaves the foreground, or the user takes
+  /// playback control. The initial dense schedule still covers route teardown.
+  final Duration? repeatInterval;
+
   Timer? _timer;
   int _generation = 0;
   bool _disposed = false;
@@ -75,8 +82,14 @@ class PipPlaybackKeeper {
   void _schedule(int generation, int index) {
     if (_disposed || generation != _generation) return;
     if (index >= schedule.length) {
+      final repeat = repeatInterval;
+      if (repeat == null) {
+        _timer?.cancel();
+        _timer = null;
+        return;
+      }
       _timer?.cancel();
-      _timer = null;
+      _timer = Timer(repeat, () => _tick(generation, schedule.length));
       return;
     }
     _timer?.cancel();
@@ -94,9 +107,16 @@ class PipPlaybackKeeper {
       _stopGeneration();
       return;
     }
+    // Leaving the foreground hands playback intent to the system (background
+    // audio / native PiP). Stop permanently instead of resuming on return;
+    // the player page's lifecycle handler owns that resume.
+    if (!isForeground()) {
+      _stopGeneration();
+      return;
+    }
     // A hand-off pause is only transient. If the app is not in the
     // foreground, leaving playback paused is the expected behaviour.
-    if (isForeground() && !isPlaying() && !_resuming) {
+    if (!isPlaying() && !_resuming) {
       _resuming = true;
       try {
         await resume();

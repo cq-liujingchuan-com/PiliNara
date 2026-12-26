@@ -96,10 +96,20 @@ class PipOverlayService {
     _handoffKeeper = null;
   }
 
-  /// 用户在小窗控制条上亲手点了播放/暂停：此后由用户意图主导，交接看护
-  /// 立即退出，避免把用户刚按下的暂停又“自愈”成播放。
-  static void onPipUserTookPlaybackControl() {
-    _cancelHandoffKeeper();
+  /// 用户在小窗控制条上亲手点了播放/暂停：此后由用户意图主导。
+  /// 暂停时停掉看护，避免把用户刚按下的暂停又“自愈”成播放；
+  /// 再点播放时重新交给看护，防止这次播放又被迟到的退场暂停覆盖。
+  static void onPipUserTookPlaybackControl({required bool playing}) {
+    if (playing) {
+      _handoffKeeper?.start();
+    } else {
+      _handoffKeeper?.stop();
+    }
+  }
+
+  /// 系统原因（音频打断、拔耳机等）导致的暂停：停止看护，不能替用户续播。
+  static void onPipExternalPause() {
+    _handoffKeeper?.stop();
   }
 
   static void _startHandoffKeeper(
@@ -131,6 +141,9 @@ class PipOverlayService {
       // 直接驱动底层播放器：旧页收尾可能刚好把引用计数归还到 0，
       // 上层 play() 会被门禁静默拦下，原生播放器却仍由小窗持有。
       resume: player.resumeForInAppPipHandoff,
+      // 迟到的退场暂停不保证落在固定时间窗内：整个小窗会话持续看护，
+      // 只有用户暂停、系统打断、离开前台、播完或小窗关闭才停手。
+      repeatInterval: const Duration(milliseconds: 250),
     );
     _handoffKeeper = keeper;
     keeper.start();
@@ -1322,9 +1335,12 @@ class _PipWidgetState extends State<PipWidget>
                                                 targetSize: bottomControl,
                                                 onTap: () {
                                                   _resetHideTimer();
-                                                  // 用户亲手接管播放意图后，交接看护必须停手。
+                                                  // 用户亲手接管播放意图：暂停则看护停手，
+                                                  // 播放则重新看护，防止退场暂停再次覆盖。
                                                   PipOverlayService
-                                                      .onPipUserTookPlaybackControl();
+                                                      .onPipUserTookPlaybackControl(
+                                                        playing: !isPlaying,
+                                                      );
                                                   if (isPlaying) {
                                                     plController?.pause();
                                                   } else {

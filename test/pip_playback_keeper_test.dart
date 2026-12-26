@@ -161,4 +161,89 @@ void main() {
     expect(actualPlaying, isFalse);
     keeper.dispose();
   });
+
+  test('continuous keeper resumes a pause that lands after the initial schedule', () async {
+    var actualPlaying = true;
+    var resumeCalls = 0;
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => true,
+      isPlaying: () => actualPlaying,
+      isCompleted: () => false,
+      resume: () async {
+        resumeCalls++;
+        actualPlaying = true;
+      },
+      schedule: _fast,
+      repeatInterval: const Duration(milliseconds: 10),
+    );
+    keeper.start();
+    // Wait until the dense initial schedule is exhausted and only the repeat
+    // interval is left. A very late teardown pause must still be repaired.
+    await Future<void>.delayed(const Duration(milliseconds: 180));
+    expect(keeper.isRunning, isTrue);
+    actualPlaying = false;
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(resumeCalls, 1);
+    expect(actualPlaying, isTrue);
+    keeper.dispose();
+  });
+
+  test('continuous keeper stops for good when the app leaves the foreground', () async {
+    var foreground = true;
+    var actualPlaying = true;
+    var resumeCalls = 0;
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => true,
+      isPlaying: () => actualPlaying,
+      isCompleted: () => false,
+      isForeground: () => foreground,
+      resume: () async {
+        resumeCalls++;
+        actualPlaying = true;
+      },
+      schedule: _fast,
+      repeatInterval: const Duration(milliseconds: 10),
+    );
+    keeper.start();
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+    foreground = false;
+    actualPlaying = false;
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(resumeCalls, 0);
+    expect(keeper.isRunning, isFalse);
+    foreground = true;
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(resumeCalls, 0);
+    expect(actualPlaying, isFalse);
+    keeper.dispose();
+  });
+
+  test('user pause stops continuous keeper and pressing play re-arms it', () async {
+    var actualPlaying = true;
+    var resumeCalls = 0;
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => true,
+      isPlaying: () => actualPlaying,
+      isCompleted: () => false,
+      resume: () async {
+        resumeCalls++;
+        actualPlaying = true;
+      },
+      schedule: _fast,
+      repeatInterval: const Duration(milliseconds: 10),
+    );
+    keeper.start();
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+    keeper.stop();
+    actualPlaying = false;
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(resumeCalls, 0);
+    expect(actualPlaying, isFalse);
+    // User presses play in the mini window: the keeper guards that intent too.
+    keeper.start();
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(resumeCalls, 1);
+    expect(actualPlaying, isTrue);
+    keeper.dispose();
+  });
 }
