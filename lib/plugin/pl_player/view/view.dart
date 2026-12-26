@@ -1103,6 +1103,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     // 当前视频属于 UP 合集（剧集）时，把整份合集按原顺序带进竖屏：
     // 上下滑只在这份剧集列表里切换，不再混入推荐流。
     final seasonEpisodes = FeedVideo.fromUgcSeason(detail);
+    videoDetailController.resetVerticalExitHandoff();
     Get.toNamed(
       '/verticalFeed',
       arguments: {
@@ -1114,6 +1115,14 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         // 一旦在竖屏里滑到别的视频，通知下层视频页退出时不要再恢复旧源。
         'onSwitchedAway': () {
           videoDetailController.skipResumeFromVertical = true;
+        },
+        // 竖屏每真正起播一条就登记为退出接管目标：只记快照，不打断播放
+        'onPlaybackStarted': (VerticalExitTarget target) {
+          videoDetailController.setVerticalExitTarget(target);
+        },
+        // 退出时请求下层原地接管活源；返回 true 表示已接管，竖屏不再 pause/换页
+        'adoptLiveSourceOnExit': () {
+          return videoDetailController.beginVerticalExitAdoption();
         },
       },
     );

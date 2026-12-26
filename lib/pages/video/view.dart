@@ -1076,10 +1076,20 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     videoDetailController.pageOwner = this;
 
     if (videoDetailController.skipResumeFromVertical) {
-      // 竖屏里已经刷到别的视频：本页马上会被当前视频的新页面替换，
-      // 绝不能先恢复旧源，否则旧视频会闪回甚至和新页面抢播放器。
       videoDetailController.skipResumeFromVertical = false;
-      return;
+      // 竖屏里已经刷到别的视频：不再恢复旧源，直接让本页原地接管
+      // 播放器里正在播的那条活源（不换路由、不 pause、不重新 setDataSource）。
+      if (!videoDetailController.beginVerticalExitAdoption()) {
+        // 不能原地接管（番剧/连播/本地源等）：交给竖屏 onClose 的兜底替换页面，
+        // 本页绝不能先把旧源恢复出来抢播放器。
+        return;
+      }
+      // 立刻把页内播放器副本接回同一个纹理，播放器本身一直在播，画面声音无缝
+      videoDetailController.videoState.value = true;
+      videoDetailController.videoState.refresh();
+      // 补齐本页标题、UP、简介、画质列表等元数据；期间播放器保持原样
+      await videoDetailController.finishVerticalExitAdoption();
+      if (!mounted) return;
     }
 
     if (videoDetailController.plPlayerController.isCloseAll) {

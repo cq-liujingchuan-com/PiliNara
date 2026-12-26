@@ -9,6 +9,7 @@ import 'package:PiliPlus/pages/vertical_feed/engage.dart';
 import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
 import 'package:PiliPlus/pages/vertical_feed/widgets/settings_sheet.dart';
+import 'package:PiliPlus/pages/video/controller.dart';
 import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
@@ -135,6 +136,11 @@ class VerticalFeedController extends GetxController with BlockMixin {
 
   /// 从视频页进来且第一次滑到别的视频时通知下层：退出时别恢复旧源。
   VoidCallback? _onSwitchedAway;
+
+  /// 从视频页进来时由下层登记：竖屏每起播成功一条就汇报给视频页，
+  /// 退出时若播放器里仍是这条，视频页就能原地接管活源而不重建页面。
+  void Function(VerticalExitTarget)? _onPlaybackStarted;
+  bool Function()? _tryAdoptLiveSource;
 
   /// 播完自动切下一个：completed 只开一次门，回到非 completed（自动下一条/
   /// 重播/手动续播）再重新上膛，防止旧视频残留的 completed 误触发
@@ -275,32 +281,37 @@ class VerticalFeedController extends GetxController with BlockMixin {
       // 播放器本来属于常规视频页：正常退出时什么都不动，
       // 不暂停、不 dispose，进度和播放状态原样留在播放器里。
       if (_switchedAway) {
-        // 下滑看过别的视频：退出后要停在当前这条，而不是把下层视频页
-        // 原来那条恢复出来。记下当前视频与进度，等竖屏路由完全退场后，
-        // 用当前视频替换下层视频页（沿用同一播放器单例）。
-        final current = currentVideo;
-        final cid = current?.cid ?? plPlayerController.cid;
-        final bvid = current?.bvid;
-        final aid = current?.aid;
-        final progress = plPlayerController.positionInMilliseconds;
-        unawaited(plPlayerController.pause());
-        if (cid != null && cid > 0 && (bvid != null || aid != null)) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            PageUtils.toVideoPage(
-              aid: aid,
-              bvid: bvid,
-              cid: cid,
-              cover: current?.cover,
-              title: current?.title,
-              progress: progress > 0 ? progress : null,
-              isVertical: current?.isVertical ?? false,
-              off: true,
-            );
-          });
-        } else {
-          // 极端情况拿不到当前条目标识：退回原有行为，至少不把播放器晾着。
-          final prev = _prevOnNeedsPlayerInit;
-          if (prev != null) unawaited(prev());
+        // 下滑看过别的视频：优先让下层原视频页原地接管播放器里这条活源。
+        // 接管成功时画面、声音、进度都留在同一个播放器里，不 pause、
+        // 不新建详情页，因此退出过程不会出现「旧页切到新页」的换页动画。
+        final adopted = _tryAdoptLiveSource?.call() ?? false;
+        if (!adopted) {
+          // 兜底：下层不是可原地换数据的普通详情页（如番剧、连播或本地源），
+          // 仍记下当前视频与进度，等路由完全退场后重建详情页续播。
+          final current = currentVideo;
+          final cid = current?.cid ?? plPlayerController.cid;
+          final bvid = current?.bvid;
+          final aid = current?.aid;
+          final progress = plPlayerController.positionInMilliseconds;
+          unawaited(plPlayerController.pause());
+          if (cid != null && cid > 0 && (bvid != null || aid != null)) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              PageUtils.toVideoPage(
+                aid: aid,
+                bvid: bvid,
+                cid: cid,
+                cover: current?.cover,
+                title: current?.title,
+                progress: progress > 0 ? progress : null,
+                isVertical: current?.isVertical ?? false,
+                off: true,
+              );
+            });
+          } else {
+            // 极端情况拿不到当前条目标识：退回原有行为，至少不把播放器晾着。
+            final prev = _prevOnNeedsPlayerInit;
+            if (prev != null) unawaited(prev());
+          }
         }
       }
       _restoreSystemUi();
@@ -343,6 +354,14 @@ class VerticalFeedController extends GetxController with BlockMixin {
     final onSwitchedAway = args is Map ? args['onSwitchedAway'] : null;
     if (onSwitchedAway is VoidCallback) {
       _onSwitchedAway = onSwitchedAway;
+    }
+    final onPlaybackStarted = args is Map ? args['onPlaybackStarted'] : null;
+    if (onPlaybackStarted is void Function(VerticalExitTarget)) {
+      _onPlaybackStarted = onPlaybackStarted;
+    }
+    final adoptOnExit = args is Map ? args['adoptLiveSourceOnExit'] : null;
+    if (adoptOnExit is bool Function()) {
+      _tryAdoptLiveSource = adoptOnExit;
     }
     if (args is Map) {
       final episodes = args['seasonEpisodes'];
@@ -662,6 +681,19 @@ class VerticalFeedController extends GetxController with BlockMixin {
     // setDataSource 是异步的：等它期间用户可能已经滑走/换源，
     // 这里再核对一次，避免旧视频的弹幕趋势覆盖新视频
     if (token != _playToken || _closed) return;
+    // 播放器此刻装的确实是这一条：登记给下层视频页，退出时原地接管活源
+    final playedBvid = video.bvid;
+    if (playedBvid != null && playedBvid.isNotEmpty) {
+      _onPlaybackStarted?.call(
+        VerticalExitTarget(
+          bvid: playedBvid,
+          cid: cid,
+          aid: video.aid,
+          cover: video.cover,
+          preferredQa: target.id,
+        ),
+      );
+    }
     _installAutoNextHook();
     unawaited(_loadDmTrend(video, data.timeLength ?? 0));
     unawaited(_loadSponsorBlock(video, cid));

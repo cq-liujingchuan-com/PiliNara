@@ -94,6 +94,26 @@ import 'package:path/path.dart' as path;
 
 typedef SubtitleData = ({bool isData, String id});
 
+/// 竖屏里最后一次真正起播成功的视频。退出竖屏时由下层视频页把正在播放的
+/// 活源直接接管过来，不重新换源、不重建页面。
+class VerticalExitTarget {
+  const VerticalExitTarget({
+    required this.bvid,
+    required this.cid,
+    this.aid,
+    this.cover,
+    this.preferredQa,
+  });
+
+  final String bvid;
+  final int cid;
+  final int? aid;
+  final String? cover;
+
+  /// 竖屏实际在播的画质，接管后详情页展示/切换都从这一档对齐
+  final int? preferredQa;
+}
+
 class VideoDetailController extends GetxController
     with GetTickerProviderStateMixin, BlockMixin {
   /// 路由传参
@@ -132,9 +152,85 @@ class VideoDetailController extends GetxController
   // 是否正在进入应用内小窗
   bool isEnteringPip = false;
 
-  // 竖屏流里已滑到别的视频：退出时由竖屏页把本页替换成当前视频，
-  // 本页不能再把旧视频恢复出来抢占播放器。
+  // 竖屏流里已滑到别的视频：退出时本页不再恢复旧源，
+  // 而是直接接管播放器里正在播的那条（原地换本页数据，不替换路由）。
   bool skipResumeFromVertical = false;
+
+  /// 竖屏里最后真正起播成功的目标；在播的是它时本页才接管
+  VerticalExitTarget? _verticalExitTarget;
+
+  /// 本次竖屏退出是否已经由本页接管了活源。竖屏 onClose 依据它决定
+  /// 要不要走旧版「退场后新建详情页」兜底。
+  bool verticalExitAdopted = false;
+
+  /// 每次从本页进入竖屏前清掉上一次退出留下的接管状态，
+  /// 避免二次进入后换条失败时误以为本页仍接管着上一次的活源。
+  void resetVerticalExitHandoff() {
+    _verticalExitTarget = null;
+    verticalExitAdopted = false;
+    _verticalExitAdoption = null;
+    skipResumeFromVertical = false;
+  }
+
+  /// 竖屏每次真正起播一条新视频时登记目标；同时复位上一次退出留下的状态
+  void setVerticalExitTarget(VerticalExitTarget target) {
+    _verticalExitTarget = target;
+    verticalExitAdopted = false;
+    _verticalExitAdoption = null;
+  }
+
+  /// 本次接管的进行中任务。didPopNext 与竖屏 onClose 谁先到都只启动一次
+  Future<void>? _verticalExitAdoption;
+
+  /// 同步校验能否接管：必须是普通投稿详情页、没有处于连播/本地文件，
+  /// 且播放器里现在确实是竖屏最后起播的那条。校验通过立刻置位并启动接管，
+  /// 让竖屏的 onClose 即使早于元数据请求完成也不会误走替换页面。
+  bool beginVerticalExitAdoption() {
+    if (verticalExitAdopted) return true;
+    final target = _verticalExitTarget;
+    if (target == null || !isUgc || isFileSource || isPlayAll) return false;
+    final player = plPlayerController;
+    if (player.videoPlayerController == null ||
+        !player.matchesVideoSource(bvid: target.bvid, cid: target.cid)) {
+      return false;
+    }
+    verticalExitAdopted = true;
+    _verticalExitAdoption = _finishVerticalExitAdoption(target);
+    return true;
+  }
+
+  Future<void> finishVerticalExitAdoption() async {
+    await (_verticalExitAdoption ?? Future<void>.value());
+  }
+
+  /// 把本页的元数据对齐到竖屏里正在播的视频，但不碰播放器：
+  /// 不 pause、不 setDataSource、不跳进度，画面和声音保持连续。
+  Future<void> _finishVerticalExitAdoption(VerticalExitTarget target) async {
+    final player = plPlayerController;
+    final position = player.positionInMilliseconds;
+    // 进度只认播放器当前位置，避免取流接口返回的历史记录把后续重初始化带偏
+    playedTime = position > 0 ? Duration(milliseconds: position) : null;
+    _initialProgressSelected = true;
+    _playbackResume = PlaybackResume();
+    await ugcIntroCtr.onChangeEpisode(
+      ugc.BaseEpisodeItem(
+        bvid: target.bvid,
+        cid: target.cid,
+        aid: target.aid,
+        title: null,
+        cover: target.cover,
+      ),
+      adoptPlayback: true,
+      preferredQa: target.preferredQa,
+      seekTo: position > 0 ? Duration(milliseconds: position) : null,
+    );
+    // 无论如何本页身份已对齐到在播源；保留活播放器状态供返回后对账
+    playerStatus = player.playerStatus;
+    _autoPlay.value = player.playerStatus.isPlaying || _autoPlay.value;
+    defaultST = null;
+    player.isVertical = isVertical.value;
+    _verticalExitTarget = null;
+  }
 
   // 三点菜单「应用内画中画」的触发入口，由视频页 State 绑定：
   // 小窗流程依赖页面的路由生命周期（pop 收起），controller 自身无法发起
@@ -1197,6 +1293,7 @@ class VideoDetailController extends GetxController
     bool fromReset = false,
     bool reinitializePlayer = true,
     bool autoFullScreenFlag = false,
+    int? preferredQa,
   }) async {
     if (isFileSource) {
       return initPlayerIfNeeded(autoFullScreenFlag);
@@ -1207,17 +1304,27 @@ class VideoDetailController extends GetxController
     isQuerying = true;
     final revision = _sourceRevision;
     try {
-    if (_lastQueryBvid != bvid || _lastQueryCid != cid.value) {
-      // 跨视频/分P时重置画质缓存，确保根据半屏/全屏设置重新选择默认画质。
-      // resetTempSettings 在 setDataSource 中执行（HTTP 请求之后），
-      // 此处提前重置使得 cacheVideoQa == null 分支能正确初始化。
-      if (PlatformUtils.isMobile || Platform.isLinux) {
-        plPlayerController.cacheVideoQa = null;
+      if (_lastQueryBvid != bvid || _lastQueryCid != cid.value) {
+        // 跨视频/分P时重置画质缓存，确保根据半屏/全屏设置重新选择默认画质。
+        // resetTempSettings 在 setDataSource 中执行（HTTP 请求之后），
+        // 此处提前重置使得 cacheVideoQa == null 分支能正确初始化。
+        if ((PlatformUtils.isMobile || Platform.isLinux) &&
+            preferredQa == null) {
+          plPlayerController.cacheVideoQa = null;
+        }
+        _lastQueryBvid = bvid;
+        _lastQueryCid = cid.value;
+        // 接管竖屏活源时按竖屏实际在播的画质取元数据，界面展示与真正在播的一致
+        if (preferredQa != null) {
+          plPlayerController.cacheVideoQa = preferredQa;
+        }
       }
-      _lastQueryBvid = bvid;
-      _lastQueryCid = cid.value;
-    }
-    await _queryVideoUrl(fromReset, autoFullScreenFlag, reinitializePlayer);
+      await _queryVideoUrl(
+        fromReset,
+        autoFullScreenFlag,
+        reinitializePlayer,
+        preferredQa,
+      );
     } finally {
       if (revision == _sourceRevision) isQuerying = false;
     }
@@ -1228,6 +1335,7 @@ class VideoDetailController extends GetxController
     bool fromReset,
     bool autoFullScreenFlag,
     bool reinitializePlayer,
+    int? preferredQa,
   ) async {
     final revision = _sourceRevision;
     final requestedBvid = bvid;
@@ -1270,7 +1378,11 @@ class VideoDetailController extends GetxController
               ? Pref.defaultAudioQa
               : Pref.defaultAudioQaCellular;
       }
-      preferCodecs = isWiFi ? Pref.preferCodecs : Pref.preferCodecsCellular;
+      preferCodecs = preferredQa != null
+          ? Pref.preferCodecs
+          : isWiFi
+              ? Pref.preferCodecs
+              : Pref.preferCodecsCellular;
     }
 
     if (!isCurrent()) return;

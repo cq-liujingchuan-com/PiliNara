@@ -524,6 +524,9 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
     bool isStein = false,
     bool manual = false,
     Duration? seekTo,
+    // 接管竖屏里正在播放的活源：只把本页数据切到目标视频，不暂停、不重设数据源
+    bool adoptPlayback = false,
+    int? preferredQa,
   }) async {
     try {
       final String bvid = episode.bvid ?? this.bvid;
@@ -548,7 +551,7 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
       final String? cover = episode.cover;
 
       // 重新获取视频资源
-      if (videoDetailCtr.isPlayAll) {
+      if (!adoptPlayback && videoDetailCtr.isPlayAll) {
         if (videoDetailCtr.mediaList.indexWhere((item) => item.bvid == bvid) ==
             -1) {
           if (dimension == null && episode is EpisodeItem) {
@@ -567,18 +570,38 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
 
       final lastBvid = videoDetailCtr.bvid;
 
-      videoDetailCtr
-        ..plPlayerController.pause()
-        ..makeHeartBeat()
-        ..updateMediaListHistory(aid)
-        ..onReset(isStein: isStein)
-        ..bvid = bvid
-        ..aid = aid
-        ..cid.value = cid;
-      if (seekTo != null) {
-        videoDetailCtr.defaultST = seekTo;
+      if (adoptPlayback) {
+        // 播放器单例里已经在播目标视频：不能 pause，也不能触发 setDataSource
+        videoDetailCtr
+          ..makeHeartBeat()
+          ..updateMediaListHistory(aid)
+          ..onReset(isStein: isStein)
+          ..bvid = bvid
+          ..aid = aid
+          ..cid.value = cid;
+        if (seekTo != null) {
+          videoDetailCtr.playedTime = seekTo;
+        }
+        // 只补详情页自己的元数据（画质列表、字幕、点赞收藏状态等），
+        // 不把新地址写进播放器；画质按竖屏实际在播的那一档对齐
+        await videoDetailCtr.queryVideoUrl(
+          reinitializePlayer: false,
+          preferredQa: preferredQa,
+        );
+      } else {
+        videoDetailCtr
+          ..plPlayerController.pause()
+          ..makeHeartBeat()
+          ..updateMediaListHistory(aid)
+          ..onReset(isStein: isStein)
+          ..bvid = bvid
+          ..aid = aid
+          ..cid.value = cid;
+        if (seekTo != null) {
+          videoDetailCtr.defaultST = seekTo;
+        }
+        videoDetailCtr.queryVideoUrl();
       }
-      videoDetailCtr.queryVideoUrl();
 
       if (lastBvid != bvid) {
         reload = true;
@@ -611,7 +634,12 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
         }
 
         hasLater.value = videoDetailCtr.sourceType == SourceType.watchLater;
-        queryVideoIntro();
+        if (adoptPlayback) {
+          // 退出竖屏返回前先把标题/UP/简介换成当前视频，避免旧视频信息闪一下
+          await queryVideoIntro();
+        } else {
+          queryVideoIntro();
+        }
       } else {
         updateIndex();
         if (episode is Part) {
