@@ -80,6 +80,37 @@ class VerticalFeedController extends GetxController with BlockMixin {
   final Rx<List<int>> availableQa = Rx<List<int>>(<int>[]);
   final RxnInt currentQa = RxnInt();
 
+  /// 从视频页直接进竖屏时，首条视频沿用播放器里正在播的源，不经过
+  /// [_startPlay]；画质数据由视频页在进入时快照进来，否则设置面板会一直
+  /// 停在「画质信息尚未就绪」。这里只做类型校验，便于单测。
+  static ({List<FormatItem> formats, List<int> availableQa, int? currentQa})?
+  qualitySeedFromArgs(Map<dynamic, dynamic>? args) {
+    if (args == null) return null;
+    final rawFormats = args['initialFormats'];
+    final rawAvailable = args['initialAvailableQa'];
+    final rawCurrent = args['initialQa'];
+    final formats = rawFormats is Iterable
+        ? rawFormats.whereType<FormatItem>().toList(growable: false)
+        : const <FormatItem>[];
+    final available = rawAvailable is Iterable
+        ? rawAvailable.whereType<int>().toList(growable: false)
+        : const <int>[];
+    final current = rawCurrent is int ? rawCurrent : null;
+    if (formats.isEmpty && available.isEmpty && current == null) return null;
+    return (formats: formats, availableQa: available, currentQa: current);
+  }
+
+  void _applyQualitySeed(Map<dynamic, dynamic>? args) {
+    final seed = qualitySeedFromArgs(args);
+    if (seed == null) return;
+    if (seed.formats.isNotEmpty) formats.assignAll(seed.formats);
+    if (seed.availableQa.isNotEmpty) {
+      availableQa.value = List<int>.of(seed.availableQa);
+    }
+    final qa = seed.currentQa;
+    if (qa != null) currentQa.value = qa;
+  }
+
   /// 本次竖屏流里手动选的画质：换条视频也沿用
   int? manualQa;
 
@@ -149,6 +180,10 @@ class VerticalFeedController extends GetxController with BlockMixin {
   /// 退出时若播放器里仍是这条，视频页就能原地接管活源而不重建页面。
   void Function(VerticalExitTarget)? _onPlaybackStarted;
   bool Function()? _tryAdoptLiveSource;
+
+  /// 竖屏点「画中画」：退场交还下层视频页后，由下层走既有的应用内小窗流程。
+  Future<void> Function()? _requestInAppPipAfterExit;
+  bool _pipRequested = false;
 
   /// 播完自动切下一个：completed 只开一次门，回到非 completed（自动下一条/
   /// 重播/手动续播）再重新上膛，防止旧视频残留的 completed 误触发
@@ -284,16 +319,20 @@ class VerticalFeedController extends GetxController with BlockMixin {
     _autoNextDebounce?.cancel();
     _autoNextDebounce = null;
     plPlayerController.removeStatusLister(_onPlayerStatus);
+    final requestPipAfterExit = _pipRequested;
+    _pipRequested = false;
     // 恢复下层页面挂的回调（两种入口都改过它，必须都还原）
     plPlayerController.onNeedsPlayerInit = _prevOnNeedsPlayerInit;
     if (_fromPlayer) {
       // 播放器本来属于常规视频页：正常退出时什么都不动，
       // 不暂停、不 dispose，进度和播放状态原样留在播放器里。
+      var canReuseUnderlyingPage = !_switchedAway;
       if (_switchedAway) {
         // 下滑看过别的视频：优先让下层原视频页原地接管播放器里这条活源。
         // 接管成功时画面、声音、进度都留在同一个播放器里，不 pause、
         // 不新建详情页，因此退出过程不会出现「旧页切到新页」的换页动画。
         final adopted = _tryAdoptLiveSource?.call() ?? false;
+        canReuseUnderlyingPage = adopted;
         if (!adopted) {
           // 兜底：下层不是可原地换数据的普通详情页（如番剧、连播或本地源），
           // 仍记下当前视频与进度，等路由完全退场后重建详情页续播。
@@ -322,6 +361,13 @@ class VerticalFeedController extends GetxController with BlockMixin {
             if (prev != null) unawaited(prev());
           }
         }
+      }
+      final requestPip = _requestInAppPipAfterExit;
+      if (requestPipAfterExit && canReuseUnderlyingPage && requestPip != null) {
+        // 等本路由彻底退场、下层页面收到 didPopNext 后再请求小窗。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(requestPip());
+        });
       }
       _restoreSystemUi();
       // 构造时 getInstance() 加过一次引用，这里必须还回去：
@@ -359,6 +405,7 @@ class VerticalFeedController extends GetxController with BlockMixin {
     final args = Get.arguments;
     final seed = FeedVideo.fromArgs(args);
     if (seed == null) return;
+    if (args is Map) _applyQualitySeed(args);
     _fromPlayer = args is Map && args['fromPlayer'] == true;
     final onSwitchedAway = args is Map ? args['onSwitchedAway'] : null;
     if (onSwitchedAway is VoidCallback) {
@@ -371,6 +418,10 @@ class VerticalFeedController extends GetxController with BlockMixin {
     final adoptOnExit = args is Map ? args['adoptLiveSourceOnExit'] : null;
     if (adoptOnExit is bool Function()) {
       _tryAdoptLiveSource = adoptOnExit;
+    }
+    final requestPip = args is Map ? args['requestInAppPipAfterExit'] : null;
+    if (requestPip is Future<void> Function()) {
+      _requestInAppPipAfterExit = requestPip;
     }
     if (args is Map) {
       final episodes = args['seasonEpisodes'];
@@ -1242,6 +1293,23 @@ class VerticalFeedController extends GetxController with BlockMixin {
   /// 其它剧集）时，onClose 会用当前这条视频与当前进度替换下层视频页。
   void exitVertical() {
     if (_closed) return;
+    Get.back();
+  }
+
+  /// 底部「画中画」：把当前这条收进应用内小窗继续播放。
+  /// 竖屏自己不是小窗宿主：先走正常退场，让下层视频页原地接管当前视频，
+  /// 再复用它的应用内画中画流程（保活标志、引用计数、小窗控制都只有一套）。
+  void enterAppPip() {
+    if (_closed || _pipRequested) return;
+    if (_requestInAppPipAfterExit == null) {
+      SmartDialog.showToast('当前无法进入小窗');
+      return;
+    }
+    if (switching.value || plPlayerController.videoPlayerController == null) {
+      SmartDialog.showToast('视频信息尚未就绪');
+      return;
+    }
+    _pipRequested = true;
     Get.back();
   }
 }

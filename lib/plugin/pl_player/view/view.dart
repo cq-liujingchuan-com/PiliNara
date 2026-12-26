@@ -399,8 +399,12 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Keep playing in the PiP window.
-    if (Platform.isIOS && IOSPipHelper.isActive) return;
+    // Keep playing when the native PiP window is active *or already armed*.
+    // 后台自动画中画由 AVKit 在退后台后才异步回调 active=true；只认 isActive 时，
+    // 这次 paused 生命周期会先触发「后台不继续播放就暂停」，把正要进入小窗的视频
+    // 暂停掉，表现为小窗起来后还得再点一次播放。autoEnter 一旦武装即表示这次
+    // 退后台归 PiP 接管，不能再走后台自动暂停。
+    if (Platform.isIOS && IOSPipHelper.needsUpdate) return;
     if (!plPlayerController.continuePlayInBackground.value) {
       if (const <AppLifecycleState>[.paused, .detached].contains(state)) {
         final player = plPlayerController.videoPlayerController;
@@ -1112,6 +1116,17 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         'seasonTitle': detail.ugcSeason?.title,
         'fromPlayer': true,
         'resume': plPlayerController.playerStatus.isPlaying,
+        // 首条沿用播放器里正在播的源、不走竖屏自己的 _startPlay，
+        // 设置面板需要的画质列表/当前画质/可选画质由本页快照给它。
+        'initialFormats': videoDetailController.data.supportFormats,
+        'initialAvailableQa': videoDetailController.data.dash?.video
+            ?.availableVideoQualities
+            .toList(),
+        'initialQa': videoDetailController.currentVideoQa.value?.code,
+        // 竖屏里点「画中画」：先正常退场并让本页原地接管当前视频，
+        // 再由本页走既有的应用内小窗流程收起，避免竖屏与详情页两套页面争抢播放器。
+        'requestInAppPipAfterExit':
+            videoDetailController.enterInAppPipAfterVerticalExit,
         // 一旦在竖屏里滑到别的视频，通知下层视频页退出时不要再恢复旧源。
         'onSwitchedAway': () {
           videoDetailController.skipResumeFromVertical = true;

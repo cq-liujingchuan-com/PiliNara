@@ -1398,6 +1398,15 @@ class _BottomBar extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 4),
+            // 应用内画中画：当前这条收进可拖动的小窗，不打断播放
+            _BottomIcon(
+              icon: Icons.picture_in_picture_alt_outlined,
+              label: '画中画',
+              onTap: () {
+                feedBack();
+                controller.enterAppPip();
+              },
+            ),
             // 最右下角：退出竖屏并回到视频详情页按当前进度继续播放
             _BottomIcon(
               icon: Icons.fullscreen_exit_rounded,

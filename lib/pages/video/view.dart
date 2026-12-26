@@ -3053,7 +3053,12 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
       final manual = _manualPipRequested;
       _manualPipRequested = false;
       if (!wasRestoreInFlight) {
-        _startInAppPipIfNeeded(fromPop: true, manual: manual);
+        final started = _startInAppPipIfNeeded(fromPop: true, manual: manual);
+        // 手动入口在 pop 前就先置了 isEnteringPip 防暂停；小窗没真正起来时
+        // 必须立刻还原，否则原视频页的 onClose 会误以为已交给小窗而跳过清理。
+        if (manual && !started) {
+          videoDetailController.isEnteringPip = false;
+        }
       }
       // 消费 didPopNext else 分支设的重试标志（用户真的继续 pop 了）。
       // 立即调用通常足够（didPopNext 已同步关闭其他 PiP，playerInit 多半已完成）；
@@ -3071,6 +3076,9 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
       }
     } else {
       // pop 被拦下，手动小窗的一次性豁免不能留给下一次普通返回
+      if (_manualPipRequested) {
+        videoDetailController.isEnteringPip = false;
+      }
       _manualPipRequested = false;
     }
     videoDetailController.plPlayerController.onPopInvokedWithResult(
@@ -3197,13 +3205,18 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
         return;
       }
     }
+    // 手动小窗是明确的继续播放意图：在 pop 之前就置上保活标志。
+    // 路由 pop 触发的原页 onClose 可能早于 didPop 回调里的 _startInAppPipIfNeeded，
+    // 只依赖那时才设置的标志会让 onClose 先 pause 一下，小窗起来后就是暂停态，
+    // 用户必须再点一次播放。失败路径会在 didPop/didPop(false) 中还原。
     _manualPipRequested = true;
+    videoDetailController.isEnteringPip = true;
     Get.back();
   }
 
-  void _startInAppPipIfNeeded({bool fromPop = false, bool manual = false}) {
+  bool _startInAppPipIfNeeded({bool fromPop = false, bool manual = false}) {
     if (!_shouldStartInAppPip(fromPop: fromPop, manual: manual)) {
-      return;
+      return false;
     }
 
     // 设置标志，防止 didPushNext 清理 SponsorBlock 数据
@@ -3318,6 +3331,23 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     // 不需要重新初始化 SponsorBlock，因为 positionSubscription 已经存在并在工作
     // 重新调用 initSkip() 会取消并重新创建 subscription，可能导致失效
     _logSponsorBlock('PiP started, positionSubscription preserved');
+    if (manual) _resumeIfPausedAfterPipEnter();
+    return true;
+  }
+
+  /// 兜底：小窗已建立但播放器仍处于暂停态（启动瞬间被页面清理/生命周期
+  /// 的 pause 抢到）时恢复播放。只在小窗仍归本页所有时执行，不干扰用户在小窗里的操作。
+  void _resumeIfPausedAfterPipEnter() {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final player = plPlayerController;
+      if (player == null ||
+          player.videoPlayerController == null ||
+          player.playerStatus.isPlaying ||
+          !PipOverlayService.isCurrentOwner(videoDetailController)) {
+        return;
+      }
+      await player.play(userInitiated: true);
+    });
   }
 
   void _handleInAppPipCloseCleanup() {

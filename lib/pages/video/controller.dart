@@ -234,7 +234,15 @@ class VideoDetailController extends GetxController
 
   // 三点菜单「应用内画中画」的触发入口，由视频页 State 绑定：
   // 小窗流程依赖页面的路由生命周期（pop 收起），controller 自身无法发起
-  VoidCallback? onRequestInAppPip;
+  Future<void> Function()? onRequestInAppPip;
+
+  /// 竖屏选择了应用内画中画：等竖屏退场、本页接管活源落定后，
+  /// 立刻走本页既有的应用内小窗流程收起（由页面 State 绑定的回调执行）。
+  Future<void> enterInAppPipAfterVerticalExit() async {
+    await finishVerticalExitAdoption();
+    await WidgetsBinding.instance.endOfFrame;
+    await onRequestInAppPip?.call();
+  }
 
   // 当前挂着本 controller 一组 GlobalKey（videoPlayerKey/childKey/scrollKey/
   // listKey/headerCtrKey）的视频页 State。同一 controller 被两个驻栈页面共用时

@@ -1,4 +1,6 @@
 import 'package:PiliPlus/models/common/avatar_badge_type.dart';
+import 'package:PiliPlus/models/video/play/url.dart';
+import 'package:PiliPlus/pages/vertical_feed/controller.dart';
 import 'package:PiliPlus/pages/vertical_feed/long_press_seek.dart';
 import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -132,6 +134,49 @@ void main() {
         ),
         30000,
       );
+    });
+  });
+
+  group('竖屏设置画质快照', () {
+    test('从视频页带进来的画质列表、可选画质与当前画质被完整保留', () {
+      final formats = [
+        FormatItem(quality: 127, newDesc: '超高清 8K'),
+        FormatItem(quality: 80, newDesc: '高清 1080P+'),
+        FormatItem(quality: 64, newDesc: '高清 1080P'),
+        FormatItem(quality: 32, newDesc: '清晰 480P'),
+      ];
+      final seed = VerticalFeedController.qualitySeedFromArgs({
+        'initialFormats': formats,
+        'initialAvailableQa': [127, 80, 64, 32],
+        'initialQa': 80,
+      });
+      expect(seed, isNotNull);
+      expect(seed!.formats.map((e) => e.quality), [127, 80, 64, 32]);
+      expect(seed.formats[1].newDesc, '高清 1080P+');
+      expect(seed.availableQa, [127, 80, 64, 32]);
+      expect(seed.currentQa, 80);
+    });
+
+    test('非视频页入口或脏数据不产生画质快照', () {
+      expect(VerticalFeedController.qualitySeedFromArgs(null), isNull);
+      expect(VerticalFeedController.qualitySeedFromArgs(const {}), isNull);
+      expect(
+        VerticalFeedController.qualitySeedFromArgs(const {
+          'initialFormats': null,
+          'initialAvailableQa': null,
+          'initialQa': null,
+        }),
+        isNull,
+      );
+      final seed = VerticalFeedController.qualitySeedFromArgs(const {
+        'initialFormats': ['bad'],
+        'initialAvailableQa': [80, 'bad', 64],
+        'initialQa': '80',
+      });
+      expect(seed, isNotNull);
+      expect(seed!.formats, isEmpty);
+      expect(seed.availableQa, [80, 64]);
+      expect(seed.currentQa, isNull);
     });
   });
 }
