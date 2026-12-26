@@ -129,12 +129,13 @@ abstract final class UpdateDownloader {
     // GitHub（软件更新要走代理才能下），代理失败再退回镜像。
     final mirror = await UpdateMirror.pickAsset(url);
     if (state.cancelled) return (cancelled: true, error: null);
-    final sources = <String>{
-      if (viaProxy) url,
-      if (mirror != url) mirror,
-      if (viaProxy) ...UpdateMirror.prefixes.map((prefix) => '$prefix$url'),
-      if (!viaProxy) url,
-    }.toList();
+    // 首选探测通过/上次成功的镜像，其余镜像依次兜底，最后才回退 GitHub 直连；
+    // 探测失败也保留镜像候选，不让一次探测抖动把大文件直接打回慢速直连。
+    final sources = UpdateMirror.downloadSources(
+      url,
+      viaProxy: viaProxy,
+      preferred: mirror,
+    );
     String? lastError;
     for (final source in sources) {
       if (state.cancelled) return (cancelled: true, error: null);
@@ -155,6 +156,8 @@ abstract final class UpdateDownloader {
         if (state.cancelled) return (cancelled: true, error: null);
         lastError = _describe(e);
         if (kDebugMode) debugPrint('update download failed from $source: $e');
+        // 这条镜像刚失败：清掉缓存，下个版本重新探测，别一直认定它可用/不可用
+        if (fromMirror) UpdateMirror.reset();
       }
     }
     return (cancelled: false, error: lastError ?? '下载失败');

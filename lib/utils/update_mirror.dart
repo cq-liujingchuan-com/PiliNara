@@ -15,19 +15,30 @@ import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 /// 所以这里分两步：
 ///  - 检查更新：先直连，失败再逐个镜像重试（部分镜像能代理 api 接口）；
 ///  - 下载安装包：默认走镜像（`<镜像前缀><完整原始 URL>`，gh-proxy 系服务的通用格式），
-///    探到哪个镜像通用哪个，全不通才退回直连。
+///    优先用最近一次探测/下载成功的镜像，其余候选依次兜底，全不通才退回直连。
 abstract final class UpdateMirror {
- /// 候选镜像，按实测可用率排序；拼法是「前缀 + 原始完整 URL」
- static const List<String> prefixes = [
+  /// 候选镜像，拼法是「前缀 + 原始完整 URL」。
+  /// 顺序只作同等条件下的优先级，实际以探测先通过的为准。
+  static const List<String> prefixes = [
     'https://gh-proxy.com/',
     'https://ghproxy.net/',
- ];
+  ];
 
-  /// 本次进程内探测到的可用镜像：
-  /// null = 还没探过，'' = 都不通（走直连），其它 = 可用的前缀
+  /// 单次探测的超时。镜像回源 GitHub 再下载，首字节实测可能超过 6 秒；
+  /// 以前和普通接口一样卡 6 秒，慢一点的可用镜像会被误判成不可用。
+  static const Duration _probeTimeout = Duration(seconds: 12);
+
+  /// 本次进程内最近一次确认可用的镜像前缀：
+  /// null = 还没确认过（或刚被重置），其它 = 可用的前缀。
+  /// 不再缓存「全部失败」，否则一次网络抖动会让整个进程生命周期都退回直连。
   static String? _alive;
 
   static bool get enabled => Pref.updateMirror;
+
+  /// 线路选择发生变化（切换开关、下载失败）后清掉缓存，下次重新探测。
+  static void reset() {
+    _alive = null;
+  }
 
   /// 检查更新：直连优先（比走代理快），失败再逐个镜像重试
   static Future<Response<dynamic>> getReleases() async {
@@ -54,29 +65,85 @@ abstract final class UpdateMirror {
     throw StateError('检查更新失败：$lastError');
   }
 
-  /// 下载地址过一遍线路探测：探到可用镜像就换成镜像地址。
-  /// 所有候选并行探测，坏镜像不会把好镜像堵在后面。
+  /// 下载时的完整线路顺序：
+  ///  - 未开代理且开启镜像：首选镜像 → 其余镜像 → GitHub 直连；
+  ///  - 已开代理：先经代理直连 GitHub，再依次尝试各镜像（仅开启镜像时）；
+  ///  - 关闭镜像：只用原本该走的线路，不碰第三方镜像。
+  ///
+  /// 探测只负责排先后，不再决定「能不能用镜像」：探测失败时下载仍会
+  /// 逐个试镜像，避免探测抖动直接把大文件打回慢速直连。
+  static List<String> downloadSources(
+    String rawUrl, {
+    required bool viaProxy,
+    bool? mirrorEnabled,
+    String? preferred,
+  }) {
+    if (rawUrl.isEmpty) return <String>[rawUrl];
+    final useMirror = mirrorEnabled ?? enabled;
+    final result = <String>[];
+    void add(String url) {
+      if (url.isNotEmpty && !result.contains(url)) result.add(url);
+    }
+
+    if (viaProxy) add(rawUrl);
+    if (useMirror) {
+      if (preferred != null && preferred != rawUrl) add(preferred);
+      for (final prefix in prefixes) {
+        add('$prefix$rawUrl');
+      }
+    }
+    if (!viaProxy) add(rawUrl);
+    return result;
+  }
+
+  /// 挑一条首选镜像地址：探到可用镜像就换成镜像地址，否则原样返回 rawUrl
+  /// （下载流程仍会按 [downloadSources] 依次尝试镜像）。
   static Future<String> pickAsset(String rawUrl) async {
     if (rawUrl.isEmpty || !enabled) return rawUrl;
     // 已开启代理时优先走代理直连 GitHub：第三方镜像中转会绕过代理，
     // 可用性和内容完整性也不如官方源；代理不可用时下载流程还会回退镜像
     if (Request.proxyConfig != null) return rawUrl;
-    final alive = _alive;
-    if (alive == '') return rawUrl;
-    if (alive != null) return '$alive$rawUrl';
-    // 按列表优先级取第一个通过内容校验的镜像
-    final ok = await Future.wait(prefixes.map(_probe));
-    for (var i = 0; i < prefixes.length; i++) {
-      if (ok[i]) {
-        final prefix = prefixes[i];
-        _alive = prefix;
-        if (kDebugMode) debugPrint('update mirror: $prefix');
-        return '$prefix$rawUrl';
-      }
+    final cached = _alive;
+    if (cached != null) return '$cached$rawUrl';
+    final prefix = await _firstAlive();
+    if (prefix == null) {
+      if (kDebugMode) debugPrint('update mirror: none, fallback to github');
+      return rawUrl;
     }
-    _alive = '';
-    if (kDebugMode) debugPrint('update mirror: none, fallback to github');
-    return rawUrl;
+    _alive = prefix;
+    if (kDebugMode) debugPrint('update mirror: $prefix');
+    return '$prefix$rawUrl';
+  }
+
+  /// 并行探测所有候选，返回最先通过内容校验的镜像；
+  /// 不再等最慢的那个超时，坏镜像/慢镜像不会堵住已经可用的线路。
+  static Future<String?> _firstAlive() async {
+    if (prefixes.isEmpty) return null;
+    final completer = Completer<String?>();
+    var pending = prefixes.length;
+    for (final prefix in prefixes) {
+      unawaited(
+        _probe(prefix).then(
+          (ok) {
+            if (ok) {
+              if (!completer.isCompleted) completer.complete(prefix);
+              return;
+            }
+            pending--;
+            if (pending == 0 && !completer.isCompleted) {
+              completer.complete(null);
+            }
+          },
+          onError: (Object _) {
+            pending--;
+            if (pending == 0 && !completer.isCompleted) {
+              completer.complete(null);
+            }
+          },
+        ),
+      );
+    }
+    return completer.future;
   }
 
   /// 取附件前 1KB 做内容校验，不能只看状态码：
@@ -85,21 +152,25 @@ abstract final class UpdateMirror {
   /// 用流式响应只读前 1KB 就断开：镜像不一定支持 Range，直接按 bytes 收
   /// 会把整个几百兆的安装包拉进内存。同时显式要求 identity 编码，
   /// 避免代理 gzip 之后魔数校验把真包误判成坏包。
+  ///
+  /// 探测必须和真正下载用同一个 http/1.1 客户端：下载走的是
+  /// [Request.http11Dio]，以前探测却用默认的 h2 客户端，两条链路对镜像的
+  /// 兼容性/耗时并不一样，会出现「探测通但下载挂」或反过来的情况。
   static Future<bool> _probe(String url) async {
     // 底层 dio 是 late final，先确保单例已经建过
     Request();
     final token = CancelToken();
     StreamSubscription<List<int>>? sub;
     try {
-      final res = await Request.dio.get<ResponseBody>(
+      final res = await Request.http11Dio.get<ResponseBody>(
         url,
         cancelToken: token,
         options: Options(
           responseType: ResponseType.stream,
           followRedirects: true,
-          connectTimeout: const Duration(seconds: 6),
-          receiveTimeout: const Duration(seconds: 6),
-          sendTimeout: const Duration(seconds: 6),
+          connectTimeout: _probeTimeout,
+          receiveTimeout: _probeTimeout,
+          sendTimeout: _probeTimeout,
           validateStatus: (status) => status == 200 || status == 206,
           headers: {
             'user-agent': BrowserUa.mob,
@@ -131,7 +202,7 @@ abstract final class UpdateMirror {
         },
         cancelOnError: true,
       );
-      await done.future.timeout(const Duration(seconds: 6));
+      await done.future.timeout(_probeTimeout);
       // 校验魔数：必须真的拿到安装包本体，而不是镜像返回的错误页/广告页
       return bytes.isNotEmpty && _checkMagic(bytes, url);
     } catch (_) {
@@ -153,7 +224,9 @@ abstract final class UpdateMirror {
       return true;
     }
 
-    if (path.endsWith('.ipa') || path.endsWith('.apk') || path.endsWith('.zip')) {
+    if (path.endsWith('.ipa') ||
+        path.endsWith('.apk') ||
+        path.endsWith('.zip')) {
       return has(const [0x50, 0x4B]); // PK：zip/apk/ipa
     }
     if (path.endsWith('.exe')) {

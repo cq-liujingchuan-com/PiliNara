@@ -30,6 +30,7 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/update.dart';
+import 'package:PiliPlus/utils/update_mirror.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart' show FilteringTextInputFormatter;
@@ -313,12 +314,16 @@ List<SettingsModel> get extraSettings => [
     setKey: SettingBoxKey.preReleaseUpdate,
     defaultVal: false,
   ),
-  const SwitchModel(
+  SwitchModel(
     title: '更新走国内镜像',
     subtitle: 'GitHub 直连不通、安装包下载慢时，改经 gh-proxy 等镜像中转（推荐开启）',
-    leading: Icon(Icons.cloud_download_outlined),
+    leading: const Icon(Icons.cloud_download_outlined),
     setKey: SettingBoxKey.updateMirror,
     defaultVal: true,
+    onChanged: (_) {
+      // 开关切换后丢掉旧的线路缓存，下次检查/下载按新设置重新探测
+      UpdateMirror.reset();
+    },
   ),
 ];
 
