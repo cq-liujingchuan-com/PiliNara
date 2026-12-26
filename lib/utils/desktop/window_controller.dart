@@ -95,6 +95,12 @@ class WindowController {
       case WindowUndockedEvent():
         break;
       case WindowScaleFactorChangedEvent():
+        break;
+      // nativeapi 0.6.4 给 sealed WindowEvent 新增了两种事件；
+      // 应用没有启用 light-dismiss 弹层，也不订阅修饰键，忽略即可。
+      case WindowDismissRequestedEvent():
+      case WindowModifiersChangedEvent():
+        break;
     }
   }
 
