@@ -1100,10 +1100,15 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     );
     seed.bvid ??= videoDetailController.bvid;
     if (seed.bvid == null || seed.bvid!.isEmpty) return;
+    // 当前视频属于 UP 合集（剧集）时，把整份合集按原顺序带进竖屏：
+    // 上下滑只在这份剧集列表里切换，不再混入推荐流。
+    final seasonEpisodes = FeedVideo.fromUgcSeason(detail);
     Get.toNamed(
       '/verticalFeed',
       arguments: {
         'seed': seed,
+        'seasonEpisodes': seasonEpisodes,
+        'seasonTitle': detail.ugcSeason?.title,
         'fromPlayer': true,
         'resume': plPlayerController.playerStatus.isPlaying,
         // 一旦在竖屏里滑到别的视频，通知下层视频页退出时不要再恢复旧源。

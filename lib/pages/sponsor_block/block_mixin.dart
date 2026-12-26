@@ -72,10 +72,13 @@ mixin BlockMixin on GetxController {
   Future<void> querySponsorBlock({
     required String bvid,
     required int cid,
+    bool Function()? isCurrent,
   }) async {
     resetBlock();
 
     final result = await SponsorBlock.getSkipSegments(bvid: bvid, cid: cid);
+    // 调用方可在请求期间换了视频：过期结果必须丢弃，不能污染新视频的片段。
+    if (isCurrent != null && !isCurrent()) return;
     switch (result) {
       case Success<List<SegmentItemModel>>(:final response):
         handleSBData(response);

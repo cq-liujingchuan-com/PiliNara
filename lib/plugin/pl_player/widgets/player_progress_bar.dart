@@ -17,6 +17,7 @@ class PlPlayerProgressBar extends StatelessWidget {
     super.key,
     required this.controller,
     this.videoDetailController,
+    this.segments,
     this.dmTrend,
     this.interactive = false,
     this.barHeight = 3.5,
@@ -31,6 +32,10 @@ class PlPlayerProgressBar extends StatelessWidget {
 
   /// 常规视频页传入：提供分段进度、看点、高能条与它们的开关状态
   final VideoDetailController? videoDetailController;
+
+  /// 不依赖视频详情页的分段数据（如竖屏流复用 BlockMixin 算出的赞助片段）。
+  /// 传了它就不再从 [videoDetailController] 取分段，看点/高能条逻辑不变。
+  final List<Segment>? segments;
 
   /// 拿不到 [videoDetailController] 的页面（竖屏流）自己算的高能数据
   final List<double>? dmTrend;
@@ -69,7 +74,7 @@ class PlPlayerProgressBar extends StatelessWidget {
     final overlayBottom = barHeight / 2 + overlayOffset;
     return Obx(() {
       final detail = videoDetailController;
-      final segments = detail?.segmentProgressList;
+      final segments = this.segments ?? detail?.segmentProgressList;
       final viewPoints = detail?.viewPointList;
       final expandViewPoints = detail?.showVP.value ?? false;
       final trend = dmTrend ?? detail?.dmTrend.value?.dataOrNull;

@@ -158,7 +158,7 @@ class _VerticalFeedPageState extends State<VerticalFeedPage> {
             ),
             Obx(
               () => controller.videos.length < 2
-                  ? const _ShortListHint()
+                  ? _ShortListHint(controller: controller)
                   : const SizedBox.shrink(),
             ),
           ],
@@ -232,7 +232,9 @@ class _TopBar extends StatelessWidget {
 }
 
 class _ShortListHint extends StatelessWidget {
-  const _ShortListHint();
+  const _ShortListHint({required this.controller});
+
+  final VerticalFeedController controller;
 
   @override
   Widget build(BuildContext context) {
@@ -247,10 +249,12 @@ class _ShortListHint extends StatelessWidget {
             color: Colors.black54,
             borderRadius: BorderRadius.circular(8),
           ),
-          child: const Text(
-            '推荐流只拿到 1 条视频，暂时没得翻 · 右上角设置里可换一批',
+          child: Text(
+            controller.isSeasonMode
+                ? '当前合集只有 1 个视频，暂时没得翻'
+                : '推荐流只拿到 1 条视频，暂时没得翻 · 右上角设置里可换一批',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white70, fontSize: 12),
+            style: const TextStyle(color: Colors.white70, fontSize: 12),
           ),
         ),
       ),
@@ -273,7 +277,10 @@ class _FeedItemPage extends StatelessWidget {
       }
       final video = controller.videos[index];
       final active = controller.currentIndex.value == index;
-      final isEnd = controller.end.value;
+      // 合集模式是封闭列表：滑到最后一集就是到底了，不再提示推荐流到底
+      final isEnd = controller.isSeasonMode
+          ? index == controller.videos.length - 1
+          : controller.end.value;
       // 互动状态以 engage 的 Rx 为准（投币/收藏完右侧栏文字跟着变），但 Rx
       // 只代表台前这一条；非当前页不要订阅它，否则任何一页点赞都会带着
       // 相邻页一起重建。非当前页直接用模型里自己存的状态。
@@ -288,19 +295,19 @@ class _FeedItemPage extends StatelessWidget {
       } else {
         liked = video.liked;
         coinNum = video.coinNum;
-       hasFav = video.hasFav;
-     }
+        hasFav = video.hasFav;
+      }
       // 竖屏页铺满全屏：快进位移换算与预览窗都以全屏宽高为基准
       final Size feedSize = MediaQuery.sizeOf(context);
       // 预览窗底边距屏幕底 = 底部安全区 + 底部栏 50（上 4 + 内容 40 + 下 6）
       // + 整个进度条区 36（上 2 + 时间行 20 + 间距 4 + 进度条 10）+ 留白 10。
       // 要让出时间行和进度条；只按进度条本身的 10 算会压住左侧时间文字。
-      final double previewBottom =
-          MediaQuery.paddingOf(context).bottom + 96;
+      final double previewBottom = MediaQuery.paddingOf(context).bottom + 96;
       // 比横屏预览大：约为屏宽的三分之一高（16:9 时宽约 60% 屏宽），
       // 小屏不低于 112，大屏不超过 168。
-      final double previewHeight =
-          (feedSize.width * 0.34).clamp(112.0, 168.0).toDouble();
+      final double previewHeight = (feedSize.width * 0.34)
+          .clamp(112.0, 168.0)
+          .toDouble();
       // 长按快进收尾：拖动过就按横屏 _onHorizontalDragEnd 落盘进度，
       // 没拖动就是普通长按倍速，松手恢复原速。Cancel 同 End，防止倍速卡住。
       void endLongPress() {
@@ -328,7 +335,8 @@ class _FeedItemPage extends StatelessWidget {
           controller.setLongPressSpeed(false);
         }
       }
-     return GestureDetector(
+
+      return GestureDetector(
         behavior: HitTestBehavior.opaque,
         // 单击只切界面显隐：不打断播放，画面立刻干净
         onTap: () {
@@ -342,17 +350,17 @@ class _FeedItemPage extends StatelessWidget {
           feedBack();
           controller.togglePlay();
         },
-          // 长按倍速：直接借用横屏播放器那套状态机，松手自己恢复
-          onLongPressStart: (_) {
-            if (!active) return;
-            feedBack();
-            // 先清掉可能残留的上一轮预览，再开始这一轮。
-            controller.plPlayerController.hidePreview();
-            controller.isLongPressSeeking = false;
-            controller.setLongPressSpeed(true);
-            // 预热雪碧图：进长按就拉接口 + 解码子图，拖动时预览窗才有图可显
-            controller.plPlayerController.prewarmSeekPreview();
-          },
+        // 长按倍速：直接借用横屏播放器那套状态机，松手自己恢复
+        onLongPressStart: (_) {
+          if (!active) return;
+          feedBack();
+          // 先清掉可能残留的上一轮预览，再开始这一轮。
+          controller.plPlayerController.hidePreview();
+          controller.isLongPressSeeking = false;
+          controller.setLongPressSpeed(true);
+          // 预热雪碧图：进长按就拉接口 + 解码子图，拖动时预览窗才有图可显
+          controller.plPlayerController.prewarmSeekPreview();
+        },
         // 按住后横向拖动＝快进（复用横屏 seek 状态机）；竖向或没动＝仍是倍速
         onLongPressMoveUpdate: (details) {
           if (!active) return;
@@ -380,9 +388,8 @@ class _FeedItemPage extends StatelessWidget {
           // 竖屏全屏宽比横屏进度条宽得多，原系数下每像素秒数太大（太灵敏）；
           // 乘 0.4 阻尼，同样滑动距离只走 40% 的进度
           const damp = 0.4;
-          final posDelta =
-             (player.sliderScale * damp * dragDx / feedSize.width)
-                 .round();
+          final posDelta = (player.sliderScale * damp * dragDx / feedSize.width)
+              .round();
           final newPos = (curPos + posDelta).clamp(
             0,
             player.durationInMilliseconds,
@@ -449,6 +456,9 @@ class _FeedItemPage extends StatelessWidget {
                                     video: video,
                                     active: active,
                                     isEnd: isEnd,
+                                    seasonTitle: controller.seasonTitle,
+                                    seasonIndex: index + 1,
+                                    seasonCount: controller.videos.length,
                                   ),
                                 ),
                                 Padding(
@@ -975,12 +985,20 @@ class _BottomInfo extends StatelessWidget {
     required this.video,
     required this.active,
     required this.isEnd,
+    this.seasonTitle,
+    this.seasonIndex = 0,
+    this.seasonCount = 0,
   });
 
   final VerticalFeedController controller;
   final FeedVideo video;
   final bool active;
   final bool isEnd;
+
+  /// 非空表示正在 UP 合集（剧集）模式里上下滑
+  final String? seasonTitle;
+  final int seasonIndex;
+  final int seasonCount;
 
   @override
   Widget build(BuildContext context) {
@@ -1051,6 +1069,30 @@ class _BottomInfo extends StatelessWidget {
                 fontWeight: FontWeight.w500,
               ),
             ),
+            if (seasonTitle != null) ...[
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  const Icon(
+                    Icons.video_collection_outlined,
+                    size: 13,
+                    color: Color(0xFFFB7299),
+                  ),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      '合集 · $seasonTitle · $seasonIndex/$seasonCount',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 6),
             Row(
               children: [
@@ -1090,9 +1132,11 @@ class _BottomInfo extends StatelessWidget {
             ),
             if (isEnd) ...[
               const SizedBox(height: 6),
-              const Text(
-                '没有更多推荐了 · 右上角更多里可换一批',
-                style: TextStyle(fontSize: 11, color: Colors.white38),
+              Text(
+                seasonTitle != null
+                    ? '已到合集最后一个视频 · 可上下滑动回看'
+                    : '没有更多推荐了 · 右上角更多里可换一批',
+                style: const TextStyle(fontSize: 11, color: Colors.white38),
               ),
             ],
           ],
@@ -1282,7 +1326,9 @@ class _BottomBar extends StatelessWidget {
                       ),
                       Obx(
                         () => _DanmakuToggle(
-                          on: controller.plPlayerController.enableShowDanmaku
+                          on: controller
+                              .plPlayerController
+                              .enableShowDanmaku
                               .value,
                           onTap: () {
                             feedBack();
@@ -1302,6 +1348,15 @@ class _BottomBar extends StatelessWidget {
               onTap: () {
                 feedBack();
                 controller.openVideoPage();
+              },
+            ),
+            // 最右下角：退出竖屏并回到视频详情页按当前进度继续播放
+            _BottomIcon(
+              icon: Icons.fullscreen_exit_rounded,
+              label: '退出竖屏',
+              onTap: () {
+                feedBack();
+                controller.exitVertical();
               },
             ),
           ],
@@ -1394,6 +1449,8 @@ class _FeedProgressBar extends StatelessWidget {
     return PlPlayerProgressBar(
       controller: player,
       dmTrend: controller.dmTrend,
+      // 赞助片段进度条与横屏共用同一份分段数据源，由 BlockMixin 维护
+      segments: controller.segmentProgressList,
       interactive: true,
       barHeight: 4,
       thumbRadius: 5,

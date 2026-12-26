@@ -60,16 +60,18 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
               _speedSection(),
               const Divider(height: 1, indent: 20, endIndent: 20),
               _fitSection(),
-              ListTile(
-                dense: true,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-                leading: const Icon(Icons.refresh_rounded, size: 20),
-                title: const Text('换一批推荐', style: TextStyle(fontSize: 14)),
-                onTap: () {
-                  Get.back();
-                  controller.onRefresh();
-                },
-              ),
+              // 合集剧集模式下列表是固定的，换一批推荐只属于推荐流
+              if (!controller.isSeasonMode)
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+                  leading: const Icon(Icons.refresh_rounded, size: 20),
+                  title: const Text('换一批推荐', style: TextStyle(fontSize: 14)),
+                  onTap: () {
+                    Get.back();
+                    controller.onRefresh();
+                  },
+                ),
             ],
           ),
         ),

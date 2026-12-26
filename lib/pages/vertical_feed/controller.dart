@@ -4,6 +4,7 @@ import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
+import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
 import 'package:PiliPlus/pages/vertical_feed/engage.dart';
 import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
@@ -22,25 +23,26 @@ import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart' show Player;
 
 /// 竖屏模式：B 站首页竖屏那样的全屏推荐流控制器。
 ///
 /// 复用全局单例 [PlPlayerController]：进入时接管 `onNeedsPlayerInit`，
 /// 退出时还原并交还播放器引用计数，让下面的常规视频页能重新拿回自己的播放。
-class VerticalFeedController extends GetxController {
+class VerticalFeedController extends GetxController with BlockMixin {
   final PlPlayerController plPlayerController =
       PlPlayerController.getInstance();
 
   /// 点赞/投币/收藏复用横屏视频页那一套 mixin 和面板
   final FeedEngageController engage = FeedEngageController();
 
-  final PageController pageController = PageController();
+  late final PageController pageController;
   final RxList<FeedVideo> videos = <FeedVideo>[].obs;
   final RxInt currentIndex = RxInt(0);
   final RxBool loading = RxBool(false);
   final RxBool end = RxBool(false);
- final RxnString listError = RxnString();
- final RxnString itemError = RxnString();
+  final RxnString listError = RxnString();
+  final RxnString itemError = RxnString();
 
   /// 长按快进手势状态：false＝还在长按倍速，true＝已切成「水平拖动快进」。
   /// _FeedItemPage 是 StatelessWidget，手势回调之间靠这两个字段共享状态；
@@ -115,6 +117,19 @@ class VerticalFeedController extends GetxController {
   /// 不重新取流、不换源，退出时也不接管/释放它。
   bool _fromPlayer = false;
 
+  /// 进入竖屏时播放器里那条视频在列表中的位置：推荐流是 0，
+  /// UP 合集里可能是合集中间某一集。
+  int _initialIndex = 0;
+
+  /// 非空表示当前处于 UP 合集（剧集）模式：上下滑只走合集剧集，
+  /// 不再加载推荐流，也不会被「换一批推荐」打断。
+  String? _seasonTitle;
+  bool get isSeasonMode => _seasonTitle != null;
+  String? get seasonTitle => _seasonTitle;
+
+  /// 赞助跳过请求代次：换视频后旧请求的结果一律丢弃
+  int _blockToken = 0;
+
   /// 进来后是否滑到过别的视频；滑过就得把播放器换回视频页自己那条
   bool _switchedAway = false;
 
@@ -135,10 +150,67 @@ class VerticalFeedController extends GetxController {
   /// 当前页之后还能滑几条
   int get aheadCount => videos.length - currentIndex.value - 1;
 
+  // ---------------------------------------------------------------------------
+  // 赞助跳过（SponsorBlock）：直接复用横屏视频页的 BlockMixin 与同一份配置，
+  // 查询、自动跳过、跳过提示、片段进度条全部与横屏同一套逻辑。
+  // ---------------------------------------------------------------------------
+
+  @override
+  BlockConfigMixin get blockConfig => plPlayerController;
+
+  @override
+  Player? get player => plPlayerController.videoPlayerController;
+
+  /// 竖屏里只要有片段数据就应该挂上位置监听（暂停时也要挂，恢复播放后才能跳）。
+  /// BlockMixin 同时用它在自动跳过成功后展示「已跳过 xx 片段」提示。
+  @override
+  bool get autoPlay => !_closed;
+
+  @override
+  int? get timeLength => plPlayerController.durationInMilliseconds > 0
+      ? plPlayerController.durationInMilliseconds
+      : (currentVideo?.duration ?? 0) * 1000;
+
+  @override
+  bool get preInitPlayer => plPlayerController.preInitPlayer;
+
+  @override
+  int get currPosInMilliseconds => plPlayerController.positionInMilliseconds;
+
+  @override
+  bool get isFullScreen => true;
+
+  @override
+  bool get isUgc => true;
+
+  @override
+  bool get canAutoSkip =>
+      !_closed && !switching.value && !plPlayerController.processing;
+
+  @override
+  Future<void> seekTo(Duration duration, {bool userInitiated = true}) =>
+      plPlayerController.seekTo(duration, userInitiated: userInitiated);
+
+  /// 为当前这一条视频拉取赞助片段。换源/强制重载都会换一个令牌，
+  /// 旧视频迟到的响应交给 [querySponsorBlock] 的 isCurrent 守卫丢弃。
+  Future<void> _loadSponsorBlock(FeedVideo video, int cid) async {
+    final token = ++_blockToken;
+    resetBlock();
+    if (!plPlayerController.enableSponsorBlock) return;
+    final bvid = video.bvid;
+    if (cid <= 0 || bvid == null || bvid.isEmpty) return;
+    await querySponsorBlock(
+      bvid: bvid,
+      cid: cid,
+      isCurrent: () => !_closed && token == _blockToken,
+    );
+  }
+
   @override
   void onInit() {
     super.onInit();
     _seedFromArgs();
+    pageController = PageController(initialPage: currentIndex.value);
     // 投币/收藏/点赞后让当前页跟着刷新（右侧栏文字要变）
     engage.onChanged = () {
       if (!_closed) videos.refresh();
@@ -165,15 +237,21 @@ class VerticalFeedController extends GetxController {
         Future<void>.delayed(const Duration(milliseconds: 80), () {
           // 80ms 内用户已经滑走/退出的话就别再拉起旧源了
           if (!_closed &&
-              currentIndex.value == 0 &&
+              currentIndex.value == _initialIndex &&
               !_switchedAway &&
               !plPlayerController.playerStatus.isPlaying) {
             unawaited(plPlayerController.play());
           }
         });
       }
-      // 只补后续推荐用来继续下滑，当前这条不重新取流
-      unawaited(loadMore());
+      // 首条已经在播放器里：立即按这条视频拉取赞助片段
+      final current = currentVideo;
+      final cid = current?.cid;
+      if (current != null && cid != null && cid > 0) {
+        unawaited(_loadSponsorBlock(current, cid));
+      }
+      // 推荐流才补后续推荐；合集模式的列表已经完整带进来了，当前这条不重新取流
+      if (!isSeasonMode) unawaited(loadMore());
       return;
     }
     unawaited(loadMore(initial: true));
@@ -185,6 +263,7 @@ class VerticalFeedController extends GetxController {
     plPlayerController.hidePreview();
     _closed = true;
     _playToken++;
+    _blockToken++;
     _dmTrendToken++;
     _cancelStallWatchdog();
     _autoNextDebounce?.cancel();
@@ -260,18 +339,44 @@ class VerticalFeedController extends GetxController {
     final args = Get.arguments;
     final seed = FeedVideo.fromArgs(args);
     if (seed == null) return;
-    videos.add(seed);
     _fromPlayer = args is Map && args['fromPlayer'] == true;
     final onSwitchedAway = args is Map ? args['onSwitchedAway'] : null;
     if (onSwitchedAway is VoidCallback) {
       _onSwitchedAway = onSwitchedAway;
     }
+    if (args is Map) {
+      final episodes = args['seasonEpisodes'];
+      if (episodes is List<FeedVideo> && episodes.isNotEmpty) {
+        final index = FeedVideo.findSeasonIndex(
+          episodes,
+          bvid: seed.bvid,
+          cid: seed.cid,
+          aid: seed.aid,
+        );
+        if (index >= 0) {
+          // 当前视频确实在这个 UP 合集里：整份合集就是竖屏的上下滑列表，
+          // 首屏直接停在当前这一集所在的页。
+          videos.addAll(episodes);
+          // 当前这一集用详情页/播放器带来的那条（cid 可能是分P实际在播的），
+          // 其余剧集用合集接口里的条目；两边顺序、对象互不影响。
+          videos[index] = seed;
+          _initialIndex = index;
+          currentIndex.value = index;
+          final rawTitle = args['seasonTitle'];
+          _seasonTitle = rawTitle is String && rawTitle.trim().isNotEmpty
+              ? rawTitle.trim()
+              : '合集';
+          return;
+        }
+      }
+    }
+    videos.add(seed);
   }
 
   Future<void> _onPlayerNeedsInit() async {
     final index = currentIndex.value;
     if (_closed || index >= videos.length) return;
-    if (_fromPlayer && !_switchedAway && index == 0) {
+    if (_fromPlayer && !_switchedAway && index == _initialIndex) {
       // 首条仍是常规视频页自己的视频：播放器要重初始化时得交还给视频页，
       // 竖屏流直接 play(0) 会命中「不重新取流」的提前返回，导致恢复流程卡住
       await _prevOnNeedsPlayerInit?.call();
@@ -281,6 +386,8 @@ class VerticalFeedController extends GetxController {
   }
 
   Future<void> loadMore({bool initial = false}) async {
+    // 合集模式是封闭列表：上下滑只走剧集，绝不追加推荐视频
+    if (_seasonTitle != null) return;
     if (_closed) return;
     if (loading.value) return;
     if (end.value) return;
@@ -353,7 +460,7 @@ class VerticalFeedController extends GetxController {
 
   /// 当前页之后不足 [prefetchAhead] 条就续拉，翻页/换源/重试后都调一次
   void _maybePrefetch() {
-    if (_closed || end.value || loading.value) return;
+    if (_closed || _seasonTitle != null || end.value || loading.value) return;
     if (aheadCount >= prefetchAhead) return;
     unawaited(loadMore());
   }
@@ -366,7 +473,8 @@ class VerticalFeedController extends GetxController {
     final video = videos[index];
     // 互动状态跟着当前这条走：投币/收藏面板弹的就是这一条
     engage.bind(video);
-    final keepFromPlayer = _fromPlayer && !_switchedAway && index == 0;
+    final keepFromPlayer =
+        _fromPlayer && !_switchedAway && index == _initialIndex;
     if (keepFromPlayer && !force) {
       // 首条就是常规视频页正在播的那条，播放器不用重新初始化
       return;
@@ -377,6 +485,10 @@ class VerticalFeedController extends GetxController {
     }
     final bvid = video.bvid;
     if (bvid == null) return;
+    // 离开上一条（或强制重取源）前先撤掉旧的赞助片段与位置监听，
+    // 免得上一条的片段在加载新视频期间把进度跳走。
+    _blockToken++;
+    resetBlock();
     // cid 未知时下面本来就要拉详情补头像/评论数，别再多打一次重复的详情请求
     if (video.upAvatar == null && (video.cid ?? 0) > 0) {
       unawaited(_loadUpAvatar(video));
@@ -552,6 +664,7 @@ class VerticalFeedController extends GetxController {
     if (token != _playToken || _closed) return;
     _installAutoNextHook();
     unawaited(_loadDmTrend(video, data.timeLength ?? 0));
+    unawaited(_loadSponsorBlock(video, cid));
     _armStallWatchdog(token);
   }
 
@@ -593,6 +706,8 @@ class VerticalFeedController extends GetxController {
   Future<void> _advanceAfterCompleted(int completedIndex) async {
     var next = completedIndex + 1;
     if (next >= videos.length) {
+      // 合集最后一集播完就停在这里，不再续拉推荐
+      if (_seasonTitle != null) return;
       await loadMore();
       if (_closed || currentIndex.value != completedIndex) return;
       next = completedIndex + 1;
@@ -774,9 +889,9 @@ class VerticalFeedController extends GetxController {
     final cid = video.cid;
     if (bvid == null || cid == null || cid <= 0) {
       // 首条来自视频页且还没拿到 cid：默认播放器里就是它
-      return _fromPlayer && !_switchedAway && index == 0;
+      return _fromPlayer && !_switchedAway && index == _initialIndex;
     }
-    if (_fromPlayer && !_switchedAway && index == 0) {
+    if (_fromPlayer && !_switchedAway && index == _initialIndex) {
       // 不能无条件返回 true：从详情页里又跳去别的视频再返回时，
       // 播放器可能已经停在别的源上，要按真实源判断
       return plPlayerController.isCurrentVideoSource(bvid: bvid, cid: cid);
@@ -818,10 +933,14 @@ class VerticalFeedController extends GetxController {
   }
 
   void onRefresh() {
+    // 合集模式没有「换一批推荐」，列表以 UP 合集为准
+    if (_seasonTitle != null) return;
     // 作废在途的取流/列表加载/自动翻页：换一批之后旧请求回来不能再把旧视频
     // 起播，也不能把旧分页追加进新列表
     _playToken++;
     _listToken++;
+    _blockToken++;
+    resetBlock();
     loading.value = false;
     _cancelStallWatchdog();
     _stallRetries = 0;
@@ -929,10 +1048,6 @@ class VerticalFeedController extends GetxController {
     );
   }
 
-  Future<void> seekTo(int milliseconds) {
-    return plPlayerController.seekTo(Duration(milliseconds: milliseconds));
-  }
-
   /// 点赞：与横屏视频页同一套接口，状态一并回填到当前这条
   Future<void> onLike() => engage.actionLikeVideo();
 
@@ -966,7 +1081,9 @@ class VerticalFeedController extends GetxController {
     await play(index, force: true);
     if (_closed || index != currentIndex.value) return;
     if (itemError.value != null) return;
-    if (position > 500) unawaited(seekTo(position));
+    if (position > 500) {
+      unawaited(seekTo(Duration(milliseconds: position)));
+    }
   }
 
   /// 投币：直接弹横屏那套硬币面板
@@ -1061,5 +1178,13 @@ class VerticalFeedController extends GetxController {
     if (!isPlayerOnVideo(currentIndex.value)) {
       unawaited(play(currentIndex.value, force: true));
     }
+  }
+
+  /// 底部「退出竖屏」：回到视频详情页并按当前进度继续播放。
+  /// 没滑走过时直接退场由下层的原视频页接着播；滑到过别的视频（含合集里
+  /// 其它剧集）时，onClose 会用当前这条视频与当前进度替换下层视频页。
+  void exitVertical() {
+    if (_closed) return;
+    Get.back();
   }
 }
