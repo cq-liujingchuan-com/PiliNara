@@ -2,7 +2,9 @@ import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
 import 'package:PiliPlus/pages/danmaku/view.dart';
 import 'package:PiliPlus/pages/main_reply/view.dart';
 import 'package:PiliPlus/pages/vertical_feed/controller.dart';
+import 'package:PiliPlus/pages/vertical_feed/long_press_seek.dart';
 import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
+import 'package:PiliPlus/models/common/avatar_badge_type.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
@@ -375,24 +377,25 @@ class _FeedItemPage extends StatelessWidget {
               return;
             }
             controller.isLongPressSeeking = true;
+            // 记下切入这一刻的进度，之后每帧都只按「相对切入点的总位移」算一次。
+            // 旧写法以 seekToPos（上一帧的目标进度）为基准反复累加同一段位移，
+            // 手指动一点、帧数一多，进度就被积分成好几倍——这才是太灵敏的根因。
+            final curPos = player.positionInMilliseconds > 0
+                ? player.positionInMilliseconds
+                : player.position.value * 1000;
             controller.longPressSeekBaseDx = origin.dx;
+            controller.longPressSeekBaseMs = curPos;
             // 撤掉长按倍速，进入 seek 状态机
             controller.setLongPressSpeed(false);
-            player.onSeekStart(player.position.value);
+            player.onSeekStart(curPos ~/ 1000);
           }
-          // 与横屏 _onHorizontalDragUpdate 同款：基准时间 + 位移换算偏移
-          final curPos =
-              player.seekToPos?.inMilliseconds ??
-              player.seekPosition.value * 1000;
           final dragDx = origin.dx - controller.longPressSeekBaseDx;
-          // 竖屏全屏宽比横屏进度条宽得多，原系数下每像素秒数太大（太灵敏）；
-          // 乘 0.4 阻尼，同样滑动距离只走 40% 的进度
-          const damp = 0.4;
-          final posDelta = (player.sliderScale * damp * dragDx / feedSize.width)
-              .round();
-          final newPos = (curPos + posDelta).clamp(
-            0,
-            player.durationInMilliseconds,
+          final newPos = resolveLongPressSeekMs(
+            baseMs: controller.longPressSeekBaseMs,
+            dragDx: dragDx,
+            viewportWidth: feedSize.width,
+            sliderScale: player.sliderScale,
+            durationMs: player.durationInMilliseconds,
           );
           final seconds = newPos ~/ 1000;
           player
@@ -874,7 +877,9 @@ class _ActionRail extends StatelessWidget {
                 ? Icons.monetization_on_rounded
                 : Icons.monetization_on_outlined,
             color: coinNum > 0 ? const Color(0xFFFB7299) : Colors.white,
-            label: coinNum > 0 ? '已投币' : '投币',
+            // 显示的是这条视频的投币总数（不足一万带「个」，过万折算成「万」）；
+            // 自己投过币仍由图标填充与粉色高亮体现。
+            label: video.coinLabel,
             onTap: controller.actionCoin,
           ),
           _RailButton(
@@ -1018,15 +1023,36 @@ class _BottomInfo extends StatelessWidget {
                 // 用 Flexible 而不是 Expanded：昵称占满剩余宽度会把关注按钮
                 // 顶到最右边，这里让按钮紧挨昵称，昵称过长时自身省略
                 Flexible(
-                  child: Text(
-                    video.upName ?? 'UP主',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                    ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        video.upName ?? 'UP主',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      // 当前 UP 主的粉丝数：资料回来前不占位，避免先显示 0 再跳变
+                      if (video.upFollower != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          child: Text(
+                            video.followerLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -1145,41 +1171,71 @@ class _BottomInfo extends StatelessWidget {
     );
   }
 
-  /// UP 头像：有真头像就显示，没有就退回首字母；点了进 UP 空间
+  /// UP 头像：有真头像就显示，没有就退回首字母；点了进 UP 空间。
+  /// 个人/机构认证在右下角叠闪电徽章，与横屏播放页的认证标记同一套颜色。
   Widget _upAvatar() {
+    final badge = video.upBadgeType;
     return GestureDetector(
       onTap: () {
         feedBack();
         controller.toUpSpace();
       },
-      child: Container(
-        width: 36,
-        height: 36,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          border: Border.all(color: Colors.white70, width: 1),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: video.upAvatar == null
-            ? ColoredBox(
-                color: const Color(0xFF555555),
-                child: Center(
-                  child: Text(
-                    _upInitial(video),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
+      child: SizedBox.square(
+        dimension: 36,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white70, width: 1),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: video.upAvatar == null
+                  ? ColoredBox(
+                      color: const Color(0xFF555555),
+                      child: Center(
+                        child: Text(
+                          _upInitial(video),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    )
+                  : NetworkImgLayer(
+                      type: .avatar,
+                      width: 36,
+                      height: 36,
+                      src: video.upAvatar,
                     ),
+            ),
+            if (badge != BadgeType.none)
+              Positioned(
+                right: -3,
+                bottom: -3,
+                child: Container(
+                  width: 16,
+                  height: 16,
+                  decoration: BoxDecoration(
+                    color: const Color(0xE6222222),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white54, width: 0.6),
+                  ),
+                  child: Icon(
+                    Icons.offline_bolt,
+                    size: 12,
+                    color: badge.color,
+                    semanticLabel: badge.desc,
                   ),
                 ),
-              )
-            : NetworkImgLayer(
-                type: .avatar,
-                width: 36,
-                height: 36,
-                src: video.upAvatar,
               ),
+          ],
+        ),
       ),
     );
   }
@@ -1262,7 +1318,7 @@ class _ControlBar extends StatelessWidget {
   }
 }
 
-/// 底部操作栏：发弹幕（输入框最右边带弹幕开关）+ 详情页，动作全走控制器里现成的方法
+/// 底部操作栏：发弹幕（输入框最右边带弹幕开关）+ 退出竖屏，动作全走控制器里现成的方法
 class _BottomBar extends StatelessWidget {
   const _BottomBar({
     required this.controller,
@@ -1342,14 +1398,6 @@ class _BottomBar extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 4),
-            _BottomIcon(
-              icon: Icons.open_in_new_rounded,
-              label: '详情页',
-              onTap: () {
-                feedBack();
-                controller.openVideoPage();
-              },
-            ),
             // 最右下角：退出竖屏并回到视频详情页按当前进度继续播放
             _BottomIcon(
               icon: Icons.fullscreen_exit_rounded,

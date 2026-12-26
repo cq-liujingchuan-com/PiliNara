@@ -100,7 +100,9 @@ class FeedEngageController extends GetxController
     );
     if (res.isSuccess) {
       SmartDialog.showToast('投币成功');
-      video.coinNum += coin;
+      video
+        ..coinNum += coin
+        ..addCoinCount(coin);
       GlobalData().afterCoin(coin);
       if (coinWithLike && !video.liked) {
         video.liked = true;
@@ -136,7 +138,9 @@ class FeedEngageController extends GetxController
         video.likeCount = (video.likeCount ?? 0) + 1;
       }
       if (response.coin == true && video.coinNum == 0) {
-        video.coinNum = 2;
+        video
+          ..coinNum = 2
+          ..addCoinCount(2);
         GlobalData().afterCoin(2);
       }
       if (response.fav == true && !video.hasFav) {

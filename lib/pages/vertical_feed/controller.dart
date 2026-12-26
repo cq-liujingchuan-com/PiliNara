@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/http/member.dart';
 import 'package:PiliPlus/http/video.dart';
+import 'package:PiliPlus/models_new/member_card_info/data.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
@@ -50,9 +52,12 @@ class VerticalFeedController extends GetxController with BlockMixin {
   /// 同一时刻只有 active 页响应长按，多页共用控制器不会串。
   bool isLongPressSeeking = false;
 
-  /// 切入快进那一刻的横向偏移基准（offsetFromOrigin.dx），
-  /// 之后每帧位移 = 当前 dx - 基准，再按 sliderScale 换算成时间偏移。
+  /// 切入快进那一刻的手指横向位置（offsetFromOrigin.dx），作为位移零点。
   double longPressSeekBaseDx = 0;
+
+  /// 切入快进那一刻的播放进度（毫秒）：之后每帧都由它加上相对切入点的
+  /// 总位移换算结果，绝不在上一次的目标进度上累加。
+  int longPressSeekBaseMs = 0;
 
   /// 当前页正在换源（滑到新视频到播放器就绪之间），给 UI 一个加载态
   final RxBool switching = RxBool(false);
@@ -102,6 +107,9 @@ class VerticalFeedController extends GetxController with BlockMixin {
   final Map<String, ({int cid, PlayUrlModel data, DateTime at})> _urlCache = {};
   final Set<String> _prefetchingUrl = <String>{};
   static const Duration _urlCacheTtl = Duration(minutes: 3);
+
+  /// 正在补 UP 主信息/详情元数据的视频，避免同一页并发重复请求
+  final Set<String> _upInfoLoading = <String>{};
 
   bool _closed = false;
 
@@ -253,6 +261,7 @@ class VerticalFeedController extends GetxController with BlockMixin {
       // 首条已经在播放器里：立即按这条视频拉取赞助片段
       final current = currentVideo;
       final cid = current?.cid;
+      if (current != null) unawaited(_loadUpInfo(current));
       if (current != null && cid != null && cid > 0) {
         unawaited(_loadSponsorBlock(current, cid));
       }
@@ -492,6 +501,8 @@ class VerticalFeedController extends GetxController with BlockMixin {
     final video = videos[index];
     // 互动状态跟着当前这条走：投币/收藏面板弹的就是这一条
     engage.bind(video);
+    // 头像、粉丝数、认证闪电、投币总数：缺哪样补哪样，不阻塞起播
+    unawaited(_loadUpInfo(video));
     final keepFromPlayer =
         _fromPlayer && !_switchedAway && index == _initialIndex;
     if (keepFromPlayer && !force) {
@@ -508,10 +519,6 @@ class VerticalFeedController extends GetxController with BlockMixin {
     // 免得上一条的片段在加载新视频期间把进度跳走。
     _blockToken++;
     resetBlock();
-    // cid 未知时下面本来就要拉详情补头像/评论数，别再多打一次重复的详情请求
-    if (video.upAvatar == null && (video.cid ?? 0) > 0) {
-      unawaited(_loadUpAvatar(video));
-    }
     final token = ++_playToken;
     itemError.value = null;
     switching.value = true;
@@ -553,13 +560,17 @@ class VerticalFeedController extends GetxController with BlockMixin {
             video.upAvatar = response.owner?.face ?? video.upAvatar;
             video.upMid ??= response.owner?.mid;
             video.aid ??= response.aid;
+            final coin = response.stat?.coin;
+            if (coin != null) video.initCoinCount(coin.toInt());
             // 投币上限要看自制/转载，详情里带了就用上
             video.copyright = response.copyright ?? video.copyright;
             // 评论数只有详情接口给（评论区头部用的同一个 stat.reply）
             if (response.stat?.reply != null) {
               video.replyCount = response.stat?.reply;
-              videos.refresh();
             }
+            videos.refresh();
+            // 详情里可能才拿到 upMid，补一次 UP 主粉丝/认证
+            unawaited(_loadUpInfo(video));
             if (video.duration <= 0) {
               video.duration = response.duration ?? 0;
             }
@@ -753,8 +764,9 @@ class VerticalFeedController extends GetxController with BlockMixin {
     );
   }
 
-  /// 推荐流卡片没有 UP 头像，补一次详情接口；失败就继续用首字母兜底
-  Future<void> _loadUpAvatar(FeedVideo video) async {
+  /// 补齐详情元数据（头像、评论数、投币总数、自制/转载）：
+  /// 推荐流卡片不一定带这些字段；失败就保住已有数据/首字母兜底。
+  Future<void> _loadIntroMeta(FeedVideo video) async {
     final bvid = video.bvid;
     if (_closed || bvid == null || bvid.isEmpty) return;
     try {
@@ -763,21 +775,59 @@ class VerticalFeedController extends GetxController with BlockMixin {
       if (res case Success(:final response)) {
         final reply = response.stat?.reply;
         final face = response.owner?.face;
+        final coin = response.stat?.coin;
         video.copyright = response.copyright ?? video.copyright;
+        video.upMid ??= response.owner?.mid;
+        video.aid ??= response.aid;
         var changed = false;
         if (reply != null) {
           video.replyCount = reply;
           changed = true;
         }
         if (face != null && face.isNotEmpty) {
-          video
-            ..upAvatar = face
-            ..upMid ??= response.owner?.mid;
+          video.upAvatar = face;
+          changed = true;
+        }
+        if (coin != null) {
+          video.initCoinCount(coin.toInt());
           changed = true;
         }
         if (changed) videos.refresh();
       }
     } catch (_) {}
+  }
+
+  /// 补当前 UP 主的粉丝数与认证类型：和横屏视频页同一个 memberCardInfo 来源。
+  Future<void> _loadMemberInfo(FeedVideo video, int mid) async {
+    try {
+      final res = await MemberHttp.memberCardInfo(mid: mid);
+      if (_closed || res is! Success<MemberCardInfoData>) return;
+      final data = res.response;
+      video
+        ..upFollower = data.follower ?? 0
+        ..upOfficialType = data.card?.official?.type ?? -1;
+      videos.refresh();
+    } catch (_) {}
+  }
+
+  /// 补齐当前这条的 UP 主资料与详情元数据：粉丝/闪电不阻塞播放，先到先显示。
+  Future<void> _loadUpInfo(FeedVideo video) async {
+    final bvid = video.bvid;
+    if (_closed || bvid == null || bvid.isEmpty) return;
+    final needIntro = video.upAvatar == null || video.coinCount == null;
+    final needMember = video.upFollower == null;
+    if (!needIntro && !needMember) return;
+    if (!_upInfoLoading.add(bvid)) return;
+    try {
+      if (needIntro) await _loadIntroMeta(video);
+      if (_closed) return;
+      final mid = video.upMid;
+      if (mid != null && mid > 0 && video.upFollower == null) {
+        await _loadMemberInfo(video, mid);
+      }
+    } finally {
+      _upInfoLoading.remove(bvid);
+    }
   }
 
   /// 高能进度条：和视频页完全同一套数据来源（官方 bvc 优先，再退回弹幕密度）
@@ -856,6 +906,8 @@ class VerticalFeedController extends GetxController with BlockMixin {
           video.upAvatar = response.owner?.face ?? video.upAvatar;
           video.upMid ??= response.owner?.mid;
           video.aid ??= response.aid;
+          final coin = response.stat?.coin;
+          if (coin != null) video.initCoinCount(coin.toInt());
           if (response.stat?.reply != null) {
             video.replyCount = response.stat?.reply;
           }
@@ -1183,33 +1235,6 @@ class VerticalFeedController extends GetxController with BlockMixin {
       return;
     }
     Get.toNamed('/member?mid=$mid');
-  }
-
-  Future<void> openVideoPage() async {
-    final video = currentVideo;
-    final cid = video?.cid;
-    if (video == null || cid == null) {
-      SmartDialog.showToast('视频信息尚未就绪');
-      return;
-    }
-    await PageUtils.toVideoPage(
-      aid: video.aid,
-      bvid: video.bvid,
-      cid: cid,
-      cover: video.cover,
-      title: video.title,
-      // 按这条视频的真实方向传：以前写死 true，横屏视频进详情页会被当成竖屏视频排版
-      isVertical: video.isVertical ?? false,
-    );
-    if (_closed) return;
-    // 详情页退出时播放器会按全局设置复位屏幕方向，这里重新锁回竖屏沉浸式
-    portraitUpMode();
-    hideSystemBar();
-    // 详情页用的是同一个播放器单例，退出时会把画面留在它那条视频上，
-    // 回来后要重新把当前这条拉起来，否则竖屏流只剩封面、声音还是详情页那条的
-    if (!isPlayerOnVideo(currentIndex.value)) {
-      unawaited(play(currentIndex.value, force: true));
-    }
   }
 
   /// 底部「退出竖屏」：回到视频详情页并按当前进度继续播放。

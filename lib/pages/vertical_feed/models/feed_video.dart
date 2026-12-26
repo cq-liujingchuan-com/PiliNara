@@ -1,6 +1,8 @@
+import 'package:PiliPlus/models/common/avatar_badge_type.dart';
 import 'package:PiliPlus/models/model_rec_video_item.dart';
 import 'package:PiliPlus/models_new/video/video_detail/data.dart';
 import 'package:PiliPlus/models_new/video/video_detail/episode.dart';
+import 'package:PiliPlus/utils/num_utils.dart';
 
 /// 竖屏流单条视频的轻量视图模型：
 /// 只保留渲染与播放所需字段，避免把接口原始 JSON 模型带进 UI 层。
@@ -18,6 +20,7 @@ class FeedVideo {
     this.danmakuCount,
     this.likeCount,
     this.replyCount,
+    this.coinCount,
     this.duration = 0,
     this.isFollowed = false,
     this.copyright = 1,
@@ -40,6 +43,19 @@ class FeedVideo {
   int? viewCount;
   int? danmakuCount;
   int? likeCount;
+
+  /// 当前 UP 主的粉丝数与认证类型（memberCardInfo 回填）。
+  /// 认证类型：0=个人认证（黄闪电），1=机构认证（蓝闪电），其它/为空=无闪电。
+  int? upFollower;
+  int? upOfficialType;
+
+  /// 视频的投币总数（详情接口 stat.coin 回填，本地点投后同步增加）。
+  /// 为空表示还没拿到数据；和 [coinNum]（自己已投的币数）是两回事。
+  int? coinCount;
+
+  /// 初次拿到接口的投币总数之前，自己已经投出的币先记在这里，
+  /// 等接口数据回来再叠加，避免迟到的响应把本地点投的增量覆盖掉。
+  int _pendingCoinDelta = 0;
 
   /// 评论数：评论按钮上显示的就是它，和点开的评论列表同一个来源
   /// （详情接口的 stat.reply）。推荐流卡片不一定带，取详情后回填。
@@ -64,6 +80,42 @@ class FeedVideo {
   /// 拿到播放地址后才能确定：高大于宽即竖屏视频。
   /// 横屏是默认形态，不额外标记，只有竖屏才在 UI 上标出来。
   bool? isVertical;
+
+  /// UP 主认证徽章：仅个人/机构认证显示闪电，其余不显示。
+  BadgeType get upBadgeType {
+    if (upOfficialType == 0) return BadgeType.person;
+    if (upOfficialType == 1) return BadgeType.institution;
+    return BadgeType.none;
+  }
+
+  /// 粉丝数文案，与横屏视频页同一种格式（不足一万显示原数，过万显示 x.x万）。
+  String get followerLabel => '${NumUtils.numFormat(upFollower)}粉丝';
+
+  /// 投币总数展示：不足一万用「个」，达到一万用「万」；数据未到时按 0 个显示。
+  String get coinLabel => _formatCoinTotal(coinCount ?? _pendingCoinDelta);
+
+  static String _formatCoinTotal(int count) {
+    if (count < 0) count = 0;
+    if (count >= 10000) return NumUtils.numFormat(count);
+    return '$count个';
+  }
+
+  /// 用详情接口返回的投币总数初始化；已经本地投过币的增量会叠加上去。
+  void initCoinCount(int count) {
+    if (coinCount != null) return;
+    coinCount = (count < 0 ? 0 : count) + _pendingCoinDelta;
+    _pendingCoinDelta = 0;
+  }
+
+  /// 自己成功投币后同步总数：接口总数已知就直接加，否则先记账等初始化时叠加。
+  void addCoinCount(int count) {
+    if (count <= 0) return;
+    if (coinCount != null) {
+      coinCount = coinCount! + count;
+    } else {
+      _pendingCoinDelta += count;
+    }
+  }
 
   String get shareUrl => 'https://www.bilibili.com/video/${bvid ?? ''}';
 
@@ -98,6 +150,7 @@ class FeedVideo {
     danmakuCount: detail.stat?.danmaku,
     likeCount: detail.stat?.like,
     replyCount: detail.stat?.reply,
+    coinCount: detail.stat?.coin.toInt() ?? 0,
     duration: detail.duration ?? 0,
     copyright: detail.copyright ?? 1,
   );
@@ -147,6 +200,7 @@ class FeedVideo {
             danmakuCount: stat?.danmaku,
             likeCount: stat?.like,
             replyCount: stat?.reply,
+            coinCount: stat?.coin.toInt() ?? 0,
             duration: arc?.duration ?? episode.page?.duration ?? 0,
             copyright: detail.copyright ?? 1,
             isVertical: isVertical,
