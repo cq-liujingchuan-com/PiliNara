@@ -1987,6 +1987,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     playerStatus = PlayerStatus.playing;
   }
 
+  /// 手动进入应用内小窗后的交接续播：直接驱动底层播放器，不经过
+  /// [_playerCount] 门禁。旧页面在路由退场末尾归还引用计数时，上层
+  /// [play] 可能因计数瞬时为 0 而静默返回，底层播放器却仍然存活；这里
+  /// 只在小窗看护器确认“原生实际处于暂停、仍归本页、应用在前台”时调用。
+  Future<void> resumeForInAppPipHandoff() async {
+    final player = _videoPlayerController;
+    if (player == null) return;
+    await player.play();
+    audioSessionHandler?.setActive(true);
+    playerStatus = PlayerStatus.playing;
+  }
+
   /// 播放视频
   Future<void> play({
     bool repeat = false,

@@ -13,6 +13,7 @@ import 'package:PiliPlus/services/pip_transition_coordinator.dart';
 import 'package:PiliPlus/services/route_stack_observer.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
+import 'package:PiliPlus/utils/pip_playback_keeper.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:flutter/foundation.dart';
@@ -80,6 +81,60 @@ class PipOverlayService {
   static VoidCallback? _onCloseCallback;
   static VoidCallback? _onTapToReturnCallback;
   static int _sessionToken = 0;
+
+  // 手动进入小窗后的全局交接看护器。它绝不能挂在那张即将退场的视频页 State 上：
+  // State 在路由动画结束时就 dispose，而 GetX 的延迟 onClose、旧页监听/回调的
+  // 收尾可能更晚才把原生播放器暂停；此前挂在旧页上时看护器随页面一起消失，
+  // 迟到的暂停正好落在无人看管的空档里。这里改为由小窗服务持有，按小窗会话
+  // token 归属，只有小窗关闭/被抢占/用户主动接管播放才停止。
+  static PipPlaybackKeeper? _handoffKeeper;
+  static int _handoffGeneration = 0;
+
+  static void _cancelHandoffKeeper() {
+    _handoffGeneration++;
+    _handoffKeeper?.dispose();
+    _handoffKeeper = null;
+  }
+
+  /// 用户在小窗控制条上亲手点了播放/暂停：此后由用户意图主导，交接看护
+  /// 立即退出，避免把用户刚按下的暂停又“自愈”成播放。
+  static void onPipUserTookPlaybackControl() {
+    _cancelHandoffKeeper();
+  }
+
+  static void _startHandoffKeeper(
+    PlPlayerController player,
+    dynamic owner,
+    int sessionToken,
+  ) {
+    _cancelHandoffKeeper();
+    final generation = _handoffGeneration;
+    final keeper = PipPlaybackKeeper(
+      isOwner: () =>
+          generation == _handoffGeneration &&
+          isInPipMode &&
+          _sessionToken == sessionToken &&
+          identical(_savedController, owner) &&
+          identical(_savedPlayerController, player),
+      isPlaying: () => player.videoPlayerController?.state.playing ?? false,
+      isCompleted: () =>
+          (player.videoPlayerController?.state.completed ?? false) ||
+          player.playerStatus.isCompleted,
+      // 退场瞬间系统可能短暂报告 inactive/null；只有真正进入后台
+      // （paused/hidden/detached）才不应替用户续播。
+      isForeground: () {
+        final state = WidgetsBinding.instance.lifecycleState;
+        return state == null ||
+            state == AppLifecycleState.resumed ||
+            state == AppLifecycleState.inactive;
+      },
+      // 直接驱动底层播放器：旧页收尾可能刚好把引用计数归还到 0，
+      // 上层 play() 会被门禁静默拦下，原生播放器却仍由小窗持有。
+      resume: player.resumeForInAppPipHandoff,
+    );
+    _handoffKeeper = keeper;
+    keeper.start();
+  }
 
   static void onTapToReturn() {
     final callback = _onTapToReturnCallback;
@@ -376,6 +431,7 @@ class PipOverlayService {
     Map<String, dynamic>? additionalControllers,
     Rect? sourceRect,
     bool fromPop = false,
+    bool keepPlayingOnEnter = false,
   }) {
     if (isInPipMode) {
       return;
@@ -466,6 +522,11 @@ class PipOverlayService {
         _scheduleDisposeRetiredControllers(failedController, failedAdditional);
       }
     });
+
+    if (keepPlayingOnEnter) {
+      // 看护归小窗服务所有：原页面稍后 unmount/dispose 都不会让它停下。
+      _startHandoffKeeper(plPlayerController, controller, sessionToken);
+    }
   }
 
   static T? getSavedController<T>() => _savedController as T?;
@@ -481,6 +542,7 @@ class PipOverlayService {
     bool releaseSavedOwner = false,
     bool disposeSavedOwnerPlayer = true,
   }) {
+    _cancelHandoffKeeper();
     if (!isInPipMode && _overlayEntry == null) {
       return;
     }
@@ -1260,6 +1322,9 @@ class _PipWidgetState extends State<PipWidget>
                                                 targetSize: bottomControl,
                                                 onTap: () {
                                                   _resetHideTimer();
+                                                  // 用户亲手接管播放意图后，交接看护必须停手。
+                                                  PipOverlayService
+                                                      .onPipUserTookPlaybackControl();
                                                   if (isPlaying) {
                                                     plController?.pause();
                                                   } else {

@@ -137,4 +137,28 @@ void main() {
       background.dispose();
     },
   );
+
+  test('stop() hands playback back to the user immediately', () async {
+    var actualPlaying = false;
+    var resumeCalls = 0;
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => true,
+      isPlaying: () => actualPlaying,
+      isCompleted: () => false,
+      resume: () async {
+        resumeCalls++;
+        actualPlaying = true;
+      },
+      schedule: _fast,
+    );
+    keeper.start();
+    // The user presses pause in the PiP window: supervision must stop and
+    // must not turn the pause back into playback.
+    keeper.stop();
+    actualPlaying = false;
+    await Future<void>.delayed(const Duration(milliseconds: 125));
+    expect(resumeCalls, 0);
+    expect(actualPlaying, isFalse);
+    keeper.dispose();
+  });
 }

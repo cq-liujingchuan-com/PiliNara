@@ -21,17 +21,28 @@ class PipPlaybackKeeper {
     this.schedule = defaultSchedule,
   }) : isForeground = isForeground ?? _alwaysForeground;
 
+  /// Covers the whole route teardown, not just one animation: the popped
+  /// page can be unmounted before GetX runs its delayed onClose, and a stale
+  /// pause may land after that. The supervisor lives in the PiP service (not
+  /// in the popped page State), so unmounting cannot stop the observation.
   static const List<Duration> defaultSchedule = <Duration>[
     Duration.zero,
-    Duration(milliseconds: 80),
-    Duration(milliseconds: 180),
-    Duration(milliseconds: 300),
-    Duration(milliseconds: 450),
-    Duration(milliseconds: 620),
-    Duration(milliseconds: 820),
-    Duration(milliseconds: 1050),
-    Duration(milliseconds: 1350),
-    Duration(milliseconds: 1650),
+    Duration(milliseconds: 60),
+    Duration(milliseconds: 140),
+    Duration(milliseconds: 240),
+    Duration(milliseconds: 360),
+    Duration(milliseconds: 500),
+    Duration(milliseconds: 680),
+    Duration(milliseconds: 900),
+    Duration(milliseconds: 1160),
+    Duration(milliseconds: 1460),
+    Duration(milliseconds: 1800),
+    Duration(milliseconds: 2200),
+    Duration(milliseconds: 2650),
+    Duration(milliseconds: 3150),
+    Duration(milliseconds: 3700),
+    Duration(milliseconds: 4300),
+    Duration(milliseconds: 5000),
   ];
 
   static bool _alwaysForeground() => true;
@@ -104,6 +115,13 @@ class PipPlaybackKeeper {
     _generation++;
     _timer?.cancel();
     _timer = null;
+  }
+
+  /// Stops observing without preventing a later [start] on the same keeper.
+  /// Used when the hand-off ends for a reason other than disposal (PiP
+  /// closed, ownership changed) or when the user takes control of playback.
+  void stop() {
+    _stopGeneration();
   }
 
   /// Cancels the observation, e.g. when the owning page is disposed.

@@ -73,7 +73,6 @@ import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/extension/scroll_controller_ext.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
 import 'package:PiliPlus/utils/image_utils.dart';
-import 'package:PiliPlus/utils/pip_playback_keeper.dart';
 import 'package:PiliPlus/utils/max_screen_size.dart';
 import 'package:PiliPlus/utils/mobile_observer.dart';
 import 'package:PiliPlus/utils/num_utils.dart';
@@ -122,24 +121,6 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
   // 标志位：三点菜单「应用内画中画」发起的 pop，一次性；由 _onPopInvokedWithResult 消费，
   // 让本次收起绕过设置开关与嵌套栈判断
   bool _manualPipRequested = false;
-
-  // 手动进小窗后的交接看门狗：旧详情页路由退场动画期间原生播放器仍可能被
-  // 异步暂停，必须观察真实的原生播放状态，不能只在下一条帧回调里查一次。
-  late final _pipPlaybackKeeper = PipPlaybackKeeper(
-    isOwner: () =>
-        mounted && PipOverlayService.isCurrentOwner(videoDetailController),
-    isPlaying: () =>
-        plPlayerController?.videoPlayerController?.state.playing ?? false,
-    isCompleted: () =>
-        plPlayerController?.playerStatus.isCompleted ?? false,
-    isForeground: () =>
-        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
-    resume: () async {
-      final player = plPlayerController;
-      if (player == null) return;
-      await player.play(userInitiated: true);
-    },
-  );
 
   // 从 PiP 恢复时提前取出的 additional controllers（在 stopPip 清空前保存）
   dynamic _savedIntroControllerFromPip;
@@ -914,7 +895,6 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
 
   @override
   void dispose() {
-    _pipPlaybackKeeper.dispose();
     VideoStackManager.decrement(); // 减少视频页面层级追踪
     // 仍是 owner 才释放；被下层页面在 didPopNext 收回后这里不能再清
     final wasPageOwner = identical(videoDetailController.pageOwner, this);
@@ -3294,6 +3274,9 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
       context: context,
       sourceRect: sourceRect,
       fromPop: fromPop,
+      // 手动入口是明确的继续播放意图：交接看护归小窗服务所有，
+      // 不随本页退场/卸载而消失。
+      keepPlayingOnEnter: manual,
       // 轻量小窗内容：纹理+弹幕+缓冲指示，不再复用完整 PLVideoPlayer，
       // 小窗副本与页面副本彻底解耦（字幕随之不在小窗显示）
       videoPlayerBuilder: (isNative, w, h) => PipMiniVideoContent(
@@ -3351,16 +3334,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     // 不需要重新初始化 SponsorBlock，因为 positionSubscription 已经存在并在工作
     // 重新调用 initSkip() 会取消并重新创建 subscription，可能导致失效
     _logSponsorBlock('PiP started, positionSubscription preserved');
-    if (manual) _resumeIfPausedAfterPipEnter();
     return true;
-  }
-
-  /// 手动进小窗是明确的继续播放意图。小窗出现后，旧详情页退场动画期间
-  /// 原生播放器仍可能被异步暂停；只查一次 playerStatus 既可能被旧状态骗过，
-  /// 也扛不住稍晚到达的暂停。交给看门狗按实际播放状态在交接窗口内自愈，
-  /// 一旦小窗不再归本页、播放完成或窗口结束就立即停手。
-  void _resumeIfPausedAfterPipEnter() {
-    _pipPlaybackKeeper.start();
   }
 
   void _handleInAppPipCloseCleanup() {
