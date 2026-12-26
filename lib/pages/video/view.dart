@@ -77,6 +77,7 @@ import 'package:PiliPlus/utils/max_screen_size.dart';
 import 'package:PiliPlus/utils/mobile_observer.dart';
 import 'package:PiliPlus/utils/num_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
+import 'package:PiliPlus/utils/pip_auto_entry_policy.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
@@ -1074,6 +1075,9 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     // 视频页正在离开，本页随后的 setState 会重新挂 key 把 element 接回来。
     // 放在 isCloseAll 早返回之前：认领只是改一个字段，任何路径都不该跳过
     videoDetailController.pageOwner = this;
+    // 已经从竖屏回到本页：后续离开本页（包括竖屏底部请求的手动小窗）
+    // 恢复正常的自动小窗判定。
+    videoDetailController.enteringVerticalFeed = false;
 
     if (videoDetailController.skipResumeFromVertical) {
       videoDetailController.skipResumeFromVertical = false;
@@ -3129,6 +3133,20 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     }
     if (!videoDetailController.autoPlay) {
       _logSponsorBlock('Reject PiP: autoPlay is false');
+      return false;
+    }
+
+    // 竖屏流接管同一个播放器继续播放，不是离开视频，不能自动收进小窗。
+    // 否则小窗会在进入竖屏时抢先生成并暂停，竖屏底部的手动小窗请求又会被
+    // 自动小窗留下的 _isEnteringPipMode 拦下，表现为「进竖屏就出现暂停小窗」。
+    if (shouldSuppressAutoInAppPip(
+      currentRoute: Get.currentRoute,
+      manual: manual,
+      enteringVerticalFeed: videoDetailController.enteringVerticalFeed,
+    )) {
+      _logSponsorBlock(
+        'Reject PiP: vertical feed reuses the current player (route=${Get.currentRoute})',
+      );
       return false;
     }
 

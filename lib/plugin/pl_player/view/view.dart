@@ -1107,7 +1107,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     // 当前视频属于 UP 合集（剧集）时，把整份合集按原顺序带进竖屏：
     // 上下滑只在这份剧集列表里切换，不再混入推荐流。
     final seasonEpisodes = FeedVideo.fromUgcSeason(detail);
-    videoDetailController.resetVerticalExitHandoff();
+    videoDetailController.beginVerticalFeedEntry();
     Get.toNamed(
       '/verticalFeed',
       arguments: {

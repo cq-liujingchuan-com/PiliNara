@@ -156,6 +156,10 @@ class VideoDetailController extends GetxController
   // 而是直接接管播放器里正在播的那条（原地换本页数据，不替换路由）。
   bool skipResumeFromVertical = false;
 
+  /// 正在进入竖屏流：竖屏复用本页播放器继续播放，不是离开视频，
+  /// 因此本页的 didPushNext 不能把视频自动收进应用内小窗。
+  bool enteringVerticalFeed = false;
+
   /// 竖屏里最后真正起播成功的目标；在播的是它时本页才接管
   VerticalExitTarget? _verticalExitTarget;
 
@@ -170,6 +174,13 @@ class VideoDetailController extends GetxController
     verticalExitAdopted = false;
     _verticalExitAdoption = null;
     skipResumeFromVertical = false;
+  }
+
+  /// 从本页点「竖屏」进入竖屏流前调用：标记本次路由变化是竖屏接管，
+  /// 并清掉上一次退出留下的接管状态。
+  void beginVerticalFeedEntry() {
+    enteringVerticalFeed = true;
+    resetVerticalExitHandoff();
   }
 
   /// 竖屏每次真正起播一条新视频时登记目标；同时复位上一次退出留下的状态
