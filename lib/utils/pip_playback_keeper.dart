@@ -21,6 +21,7 @@ class PipPlaybackKeeper {
     bool Function()? isForeground,
     this.schedule = defaultSchedule,
     this.repeatInterval,
+    this.resumeTimeout = const Duration(seconds: 2),
   }) : isForeground = isForeground ?? _alwaysForeground;
 
   /// Covers the whole route teardown, not just one animation: the popped
@@ -60,6 +61,11 @@ class PipPlaybackKeeper {
   /// until ownership is lost, the app leaves the foreground, or the user takes
   /// playback control. The initial dense schedule still covers route teardown.
   final Duration? repeatInterval;
+
+  /// Upper bound on a single [resume] attempt. A resume that never completes
+  /// (e.g. a platform audio-session call that hangs during the hand-off) must
+  /// not wedge the keeper: the attempt is abandoned and the next tick retries.
+  final Duration? resumeTimeout;
 
   Timer? _timer;
   int _generation = 0;
@@ -119,7 +125,9 @@ class PipPlaybackKeeper {
     if (!isPlaying() && !_resuming) {
       _resuming = true;
       try {
-        await resume();
+        final attempt = resume();
+        final timeout = resumeTimeout;
+        await (timeout == null ? attempt : attempt.timeout(timeout));
       } catch (_) {
         // Keep observing: a later retry may still succeed once the native
         // player is ready; ownership/completion checks bound the attempts.

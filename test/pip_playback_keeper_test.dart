@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:PiliPlus/utils/pip_playback_keeper.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -244,6 +246,34 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 40));
     expect(resumeCalls, 1);
     expect(actualPlaying, isTrue);
+    keeper.dispose();
+  });
+
+  test('a hung resume attempt is abandoned and retried on the next tick', () async {
+    var attempts = 0;
+    var playing = false;
+    final never = Completer<void>();
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => true,
+      isPlaying: () => playing,
+      isCompleted: () => false,
+      resume: () async {
+        attempts++;
+        if (attempts == 1) {
+          // First attempt never completes (e.g. platform audio-session call hangs).
+          await never.future;
+          return;
+        }
+        playing = true;
+      },
+      schedule: _fast,
+      repeatInterval: const Duration(milliseconds: 10),
+      resumeTimeout: const Duration(milliseconds: 30),
+    );
+    keeper.start();
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    expect(attempts, greaterThanOrEqualTo(2));
+    expect(playing, isTrue);
     keeper.dispose();
   });
 }

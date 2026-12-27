@@ -1994,12 +1994,28 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Future<void> resumeForInAppPipHandoff() async {
     final player = _videoPlayerController;
     if (player == null) return;
-    // 退场时的暂停会把音频会话置为 inactive；先激活并等它落定再驱动原生播放，
-    // 否则播放命令可能在音频会话尚未恢复时被系统吞掉，小窗一直停在暂停态。
-    await audioSessionHandler?.setActive(true);
+    // 退场时的暂停会把音频会话置为 inactive，续播前后都尽力重新激活一次。
+    // 但激活只能尽力而为：iOS 的 AVAudioSession.setActive 在交接瞬间可能抛错，
+    // 也可能迟迟不返回。v2.6.8 把 await 放在原生 play 之前，一旦激活失败或挂住，
+    // 续播命令就永远发不出去，看护每个周期都在同一行失败，小窗一直停在暂停态。
+    // 这里改成不等待激活结果：无论音频会话能否激活，都先把原生播放命令发出去。
+    _activateAudioSessionForPipHandoff();
     await player.play();
-    audioSessionHandler?.setActive(true);
+    _activateAudioSessionForPipHandoff();
     playerStatus = PlayerStatus.playing;
+  }
+
+  /// 小窗交接续播时的音频会话激活：吞掉同步异常，调用方不等待其结果。
+  void _activateAudioSessionForPipHandoff() {
+    final handler = audioSessionHandler;
+    if (handler == null) return;
+    try {
+      unawaited(
+        handler.setActive(true).then<void>((_) {}, onError: (_) {}),
+      );
+    } catch (_) {
+      // 同步抛出同样不能阻断原生续播。
+    }
   }
 
   /// 播放视频

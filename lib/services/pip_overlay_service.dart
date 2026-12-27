@@ -536,7 +536,13 @@ class PipOverlayService {
       }
     });
 
-    if (keepPlayingOnEnter) {
+    // 手动入口（keepPlayingOnEnter）必开看护；Pop 收起的小窗在建立瞬间播放器
+    // 仍在播时同样视为明确的继续播放意图。竖屏点「画中画」要经过「竖屏退场 →
+    // 原详情页接管 → 再收起」两段异步交接，不能只依赖 State 上的一次性手动标志：
+    // 标志一旦没传到 startPip，keepPlayingOnEnter 为 false，看护根本不会启动，
+    // 之后任何一次迟到的退场暂停都会让小窗永久停在暂停态。
+    if (keepPlayingOnEnter ||
+        (fromPop && plPlayerController.playerStatus.isPlaying)) {
       // 看护归小窗服务所有：原页面稍后 unmount/dispose 都不会让它停下。
       _startHandoffKeeper(plPlayerController, controller, sessionToken);
     }
