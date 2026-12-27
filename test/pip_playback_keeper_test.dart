@@ -462,4 +462,63 @@ void main() {
     expect(keeper.isActive, isFalse);
     keeper.dispose();
   });
+
+  test('a burst of playing=false events before the wake runs resumes only once', () async {
+    var actualPlaying = true;
+    var resumeCalls = 0;
+    final events = StreamController<bool>.broadcast();
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => true,
+      isPlaying: () => actualPlaying,
+      isCompleted: () => false,
+      playingEvents: events.stream,
+      resume: () async {
+        resumeCalls++;
+        actualPlaying = true;
+      },
+      schedule: const [Duration(seconds: 30)],
+      repeatInterval: const Duration(seconds: 30),
+    );
+    keeper.start();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    actualPlaying = false;
+    events
+      ..add(false)
+      ..add(false)
+      ..add(false);
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+    expect(resumeCalls, 1);
+    expect(actualPlaying, isTrue);
+    keeper.dispose();
+    await events.close();
+  });
+
+  test('stop after a synchronous pause event cancels the pending microtask wake', () async {
+    var actualPlaying = true;
+    var resumeCalls = 0;
+    final events = StreamController<bool>.broadcast(sync: true);
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => true,
+      isPlaying: () => actualPlaying,
+      isCompleted: () => false,
+      playingEvents: events.stream,
+      resume: () async {
+        resumeCalls++;
+        actualPlaying = true;
+      },
+      schedule: const [Duration(seconds: 30)],
+      repeatInterval: const Duration(seconds: 30),
+    );
+    keeper.start();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    actualPlaying = false;
+    // The listener schedules its wake microtask here; the user pauses before it runs.
+    events.add(false);
+    keeper.stop();
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+    expect(resumeCalls, 0);
+    expect(actualPlaying, isFalse);
+    keeper.dispose();
+    await events.close();
+  });
 }

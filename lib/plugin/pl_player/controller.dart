@@ -2014,22 +2014,27 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     try {
       await player
           .pause(synchronized: false)
-          .timeout(const Duration(milliseconds: 180));
+          .timeout(const Duration(milliseconds: 90));
     } catch (_) {}
     // 与 pause() 相同地让出音频会话（不等待结果）。
     _setAudioSessionActiveForPipHandoff(false);
-    await Future<void>.delayed(const Duration(milliseconds: 45));
+    await Future<void>.delayed(const Duration(milliseconds: 24));
     if (!identical(_videoPlayerController, player)) return;
     if (shouldContinue != null && !shouldContinue()) return;
     // 2) 与播放按钮同一条续播路径：先原生 play（等回执），再激活音频会话。
+    // v2.6.13：v2.6.10 绕过串行锁的结论同样适用于脉冲第二拍。这里直接调用
+    // play(synchronized: false)，不再经过会排队等锁的 _rawPlay，避免退场收尾
+    // 的某次 pause 卡在原生回执时把续播命令堵在锁后面；回执最多等 600ms，
+    // 超时不占着看护的重入标志，下一轮看护仍可继续兜底。
     _activateAudioSessionForPipHandoff();
-    if (_playerCount == 0) {
-      // 旧页已归还引用计数但底层播放器仍由小窗持有：绕过门禁，顺序同 _rawPlay。
-      await player.play();
-      audioSessionHandler?.setActive(true);
+    _markPlayRequestIfPending();
+    final playReply = player.play(synchronized: false);
+    audioSessionHandler?.setActive(true);
+    try {
+      await playReply.timeout(const Duration(milliseconds: 600));
+    } catch (_) {}
+    if (identical(_videoPlayerController, player)) {
       playerStatus = PlayerStatus.playing;
-    } else {
-      await _rawPlay();
     }
     _activateAudioSessionForPipHandoff();
   }

@@ -99,6 +99,7 @@ class PipPlaybackKeeper {
   bool _disposed = false;
   bool _resuming = false;
   bool _active = false;
+  bool _wakeScheduled = false;
   bool get isRunning => _timer != null || _resuming;
 
   /// Whether this keeper is still observing and authorised to resume playback.
@@ -167,7 +168,20 @@ class PipPlaybackKeeper {
     if (_disposed || !_active) return;
     _timer?.cancel();
     final generation = _generation;
-    _timer = Timer(Duration.zero, () => _tick(generation, _nextIndex));
+    _timer = null;
+    if (_wakeScheduled) return;
+    final nextIndex = _nextIndex;
+    _wakeScheduled = true;
+    // v2.6.13: a Timer(Duration.zero) wake-up still waits for the next event
+    // loop turn, behind timers already queued by the route animation. A pause
+    // event is delivered in a microtask, so react in the same turn instead.
+    // `_resuming` still guards the pulse itself, and `_wakeScheduled` collapses
+    // a burst of false events into one wake-up.
+    scheduleMicrotask(() {
+      _wakeScheduled = false;
+      if (_disposed || !_active || generation != _generation) return;
+      unawaited(_tick(generation, nextIndex));
+    });
   }
 
   void _schedule(int generation, int index) {
