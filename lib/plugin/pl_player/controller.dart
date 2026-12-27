@@ -1998,6 +1998,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   ///
   /// [shouldContinue] 在暂停脉冲之后、真正续播之前再次确认看护仍然有效：
   /// 若用户在脉冲期间亲手点了暂停/关闭小窗，绝不能再把播放重新打开。
+  /// v2.6.12：真机反馈脉冲有效但中途停顿约 3 秒。停顿来自「发现」与「脉冲」
+  /// 两段等待的叠加，因此这里把暂停回执等待压到 180ms、两拍间隔压到 45ms，
+  /// 看护器则改为播放状态事件即时唤醒并把停滞窗缩短到 450ms。只缩短等待，
+  /// 不改变已验证有效的「先暂停、再走与播放按钮相同的 [_rawPlay]」顺序；暂停回执
+  /// 没回来时也照旧进入播放（mpv 按序处理命令，播放会覆盖先前的暂停）。
+  ///
   Future<void> resumeForInAppPipHandoff({
     bool Function()? shouldContinue,
   }) async {
@@ -2008,11 +2014,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     try {
       await player
           .pause(synchronized: false)
-          .timeout(const Duration(milliseconds: 600));
+          .timeout(const Duration(milliseconds: 180));
     } catch (_) {}
     // 与 pause() 相同地让出音频会话（不等待结果）。
     _setAudioSessionActiveForPipHandoff(false);
-    await Future<void>.delayed(const Duration(milliseconds: 120));
+    await Future<void>.delayed(const Duration(milliseconds: 45));
     if (!identical(_videoPlayerController, player)) return;
     if (shouldContinue != null && !shouldContinue()) return;
     // 2) 与播放按钮同一条续播路径：先原生 play（等回执），再激活音频会话。

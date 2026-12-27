@@ -134,6 +134,11 @@ class PipOverlayService {
       // 静止，旧看护只看 state.playing 就会认为一切正常、什么都不做。
       position: () =>
           player.videoPlayerController?.state.position.inMilliseconds,
+      // 迟到的暂停会把 playing 置为 false：事件一到立即补脉冲，不再等下一个 250ms 轮询。
+      // 脉冲自己的 pause 事件由看护器在续播进行中忽略。
+      playingEvents: player.videoPlayerController?.stream.playing,
+      // 状态仍谎报 playing、进度已冻结时，最多 450ms 就必须判定为停滞。
+      stallThreshold: const Duration(milliseconds: 450),
       isCompleted: () =>
           (player.videoPlayerController?.state.completed ?? false) ||
           player.playerStatus.isCompleted,
@@ -156,7 +161,7 @@ class PipOverlayService {
       ),
       // 迟到的退场暂停不保证落在固定时间窗内：整个小窗会话持续看护，
       // 只有用户暂停、系统打断、离开前台、播完或小窗关闭才停手。
-      repeatInterval: const Duration(milliseconds: 250),
+      repeatInterval: const Duration(milliseconds: 80),
     );
     _handoffKeeper = keeper;
     keeper.start();

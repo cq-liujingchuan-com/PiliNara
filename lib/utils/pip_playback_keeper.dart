@@ -23,7 +23,8 @@ class PipPlaybackKeeper {
     required this.resume,
     bool Function()? isForeground,
     this.position,
-    this.stallThreshold = const Duration(milliseconds: 1200),
+    this.playingEvents,
+    this.stallThreshold = const Duration(milliseconds: 450),
     DateTime Function()? now,
     this.schedule = defaultSchedule,
     this.repeatInterval,
@@ -66,6 +67,17 @@ class PipPlaybackKeeper {
   /// [stallThreshold], a "playing" player whose position stops advancing is
   /// resumed as well.
   final PipPlaybackPositionProbe? position;
+
+  /// Native/Dart playing-state notifications (media_kit `stream.playing`).
+  /// A false event means a late hand-off pause just landed: react on the next
+  /// event-loop turn instead of waiting for the next polling tick, which is
+  /// what made the interruption visible for seconds on device.
+  final Stream<bool>? playingEvents;
+
+  /// A frozen position counts as stalled after this long. Kept short because
+  /// the player's Dart state can claim playing while mpv is actually paused;
+  /// by the time a poll notices, the picture has already been frozen for this
+  /// whole window.
   final Duration stallThreshold;
   final DateTime Function() now;
   final List<Duration> schedule;
@@ -81,6 +93,8 @@ class PipPlaybackKeeper {
   final Duration? resumeTimeout;
 
   Timer? _timer;
+  StreamSubscription<bool>? _playingSub;
+  int _nextIndex = 0;
   int _generation = 0;
   bool _disposed = false;
   bool _resuming = false;
@@ -129,12 +143,37 @@ class PipPlaybackKeeper {
     _timer = null;
     _resetProgress();
     _active = true;
+    _playingSub ??= playingEvents?.listen(_onPlayingEvent, onError: (_) {});
     final generation = ++_generation;
     _schedule(generation, 0);
   }
 
+  void _onPlayingEvent(bool playing) {
+    if (_disposed || !_active) return;
+    if (playing) {
+      // Progress is flowing again; restart the stall clock.
+      _lastProgressAt = now();
+      return;
+    }
+    // The pause half of our own pulse also reports false. The attempt is
+    // already running and must not be re-entered from inside its own event.
+    if (_resuming) return;
+    _wakeNow();
+  }
+
+  /// Runs the next scheduled tick immediately, keeping the same generation
+  /// and schedule position. Cancelled timers and inactive keepers ignore it.
+  void _wakeNow() {
+    if (_disposed || !_active) return;
+    _timer?.cancel();
+    final generation = _generation;
+    _timer = Timer(Duration.zero, () => _tick(generation, _nextIndex));
+  }
+
   void _schedule(int generation, int index) {
     if (_disposed || generation != _generation) return;
+    // Position of the tick that the timer armed below will run.
+    _nextIndex = index < schedule.length ? index + 1 : schedule.length;
     if (index >= schedule.length) {
       final repeat = repeatInterval;
       if (repeat == null) {
@@ -214,5 +253,7 @@ class PipPlaybackKeeper {
     _disposed = true;
     _active = false;
     _stopGeneration();
+    unawaited(_playingSub?.cancel());
+    _playingSub = null;
   }
 }

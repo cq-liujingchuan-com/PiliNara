@@ -374,6 +374,77 @@ void main() {
     keeper.dispose();
   });
 
+  test('playing=false event wakes keeper immediately instead of waiting for poll', () async {
+    var actualPlaying = true;
+    var resumeCalls = 0;
+    final events = StreamController<bool>.broadcast();
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => true,
+      isPlaying: () => actualPlaying,
+      isCompleted: () => false,
+      playingEvents: events.stream,
+      resume: () async {
+        resumeCalls++;
+        actualPlaying = true;
+      },
+      // Long enough that only an event-driven wake-up can resume in time.
+      schedule: const [Duration(seconds: 30)],
+      repeatInterval: const Duration(seconds: 30),
+    );
+    keeper.start();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(resumeCalls, 0);
+    actualPlaying = false;
+    events.add(false);
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+    expect(resumeCalls, 1);
+    expect(actualPlaying, isTrue);
+    keeper.dispose();
+    await events.close();
+  });
+
+  test('playing events do not resume after user stop or while pulse is in flight', () async {
+    // Start paused so the first scheduled tick launches a resume.
+    var actualPlaying = false;
+    var resumeCalls = 0;
+    final events = StreamController<bool>.broadcast();
+    final gate = Completer<void>();
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => true,
+      isPlaying: () => actualPlaying,
+      isCompleted: () => false,
+      playingEvents: events.stream,
+      resume: () async {
+        resumeCalls++;
+        // The pause half of our own pulse reports playing=false synchronously.
+        actualPlaying = false;
+        events.add(false);
+        await gate.future;
+        actualPlaying = true;
+        events.add(true);
+      },
+      schedule: _fast,
+      repeatInterval: const Duration(milliseconds: 10),
+    );
+    keeper.start();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    // Only the first tick started a resume; its own pause event must not.
+    expect(resumeCalls, 1);
+    gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(resumeCalls, 1);
+    expect(actualPlaying, isTrue);
+    // After the user pauses, native pause events must be ignored for good.
+    keeper.stop();
+    actualPlaying = false;
+    events.add(false);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(resumeCalls, 1);
+    expect(actualPlaying, isFalse);
+    keeper.dispose();
+    await events.close();
+  });
+
   test('isActive is true between start and terminal conditions', () async {
     var owner = true;
     final keeper = PipPlaybackKeeper(
