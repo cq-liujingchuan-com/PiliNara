@@ -10,6 +10,7 @@ import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
 import 'package:PiliPlus/pages/vertical_feed/engage.dart';
 import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
+import 'package:PiliPlus/pages/vertical_feed/widgets/season_sheet.dart';
 import 'package:PiliPlus/pages/vertical_feed/widgets/settings_sheet.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
 import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
@@ -39,7 +40,7 @@ class VerticalFeedController extends GetxController with BlockMixin {
   /// 点赞/投币/收藏复用横屏视频页那一套 mixin 和面板
   final FeedEngageController engage = FeedEngageController();
 
-  late final PageController pageController;
+  late PageController pageController;
   final RxList<FeedVideo> videos = <FeedVideo>[].obs;
   final RxInt currentIndex = RxInt(0);
   final RxBool loading = RxBool(false);
@@ -157,15 +158,23 @@ class VerticalFeedController extends GetxController with BlockMixin {
   /// 不重新取流、不换源，退出时也不接管/释放它。
   bool _fromPlayer = false;
 
-  /// 进入竖屏时播放器里那条视频在列表中的位置：推荐流是 0，
-  /// UP 合集里可能是合集中间某一集。
+  /// 进入竖屏时播放器里那条视频在推荐列表中的位置（默认在第 0 页）。
   int _initialIndex = 0;
 
   /// 非空表示当前处于 UP 合集（剧集）模式：上下滑只走合集剧集，
   /// 不再加载推荐流，也不会被「换一批推荐」打断。
-  String? _seasonTitle;
-  bool get isSeasonMode => _seasonTitle != null;
-  String? get seasonTitle => _seasonTitle;
+  /// 默认推荐流下为 null；只有用户点「合集」并选了某一集才设置。
+  final RxnString _seasonTitle = RxnString();
+  bool get isSeasonMode => _seasonTitle.value != null;
+  String? get seasonTitle => _seasonTitle.value;
+
+  /// 合集模式下正在播放的完整剧集列表；推荐流下为空。
+  List<FeedVideo> _seasonEpisodes = const <FeedVideo>[];
+
+  /// 进入合集前保存的推荐流列表、当前位置与首条位置，退出合集时原样恢复。
+  List<FeedVideo>? _savedRecommendVideos;
+  int _savedRecommendIndex = 0;
+  int _savedRecommendInitialIndex = 0;
 
   /// 赞助跳过请求代次：换视频后旧请求的结果一律丢弃
   int _blockToken = 0;
@@ -300,7 +309,7 @@ class VerticalFeedController extends GetxController with BlockMixin {
       if (current != null && cid != null && cid > 0) {
         unawaited(_loadSponsorBlock(current, cid));
       }
-      // 推荐流才补后续推荐；合集模式的列表已经完整带进来了，当前这条不重新取流
+      // 首条沿用播放器里的源，后面的推荐仍按喜好流继续加载
       if (!isSeasonMode) unawaited(loadMore());
       return;
     }
@@ -423,6 +432,8 @@ class VerticalFeedController extends GetxController with BlockMixin {
     if (requestPip is Future<void> Function()) {
       _requestInAppPipAfterExit = requestPip;
     }
+    // 默认永远先进推荐流：当前视频就算属于某个合集，也只是把合集信息挂在
+    // seed 上展示入口，等用户点了「合集」并选了某一集才进入合集播放列表。
     if (args is Map) {
       final episodes = args['seasonEpisodes'];
       if (episodes is List<FeedVideo> && episodes.isNotEmpty) {
@@ -433,19 +444,10 @@ class VerticalFeedController extends GetxController with BlockMixin {
           aid: seed.aid,
         );
         if (index >= 0) {
-          // 当前视频确实在这个 UP 合集里：整份合集就是竖屏的上下滑列表，
-          // 首屏直接停在当前这一集所在的页。
-          videos.addAll(episodes);
-          // 当前这一集用详情页/播放器带来的那条（cid 可能是分P实际在播的），
-          // 其余剧集用合集接口里的条目；两边顺序、对象互不影响。
-          videos[index] = seed;
-          _initialIndex = index;
-          currentIndex.value = index;
           final rawTitle = args['seasonTitle'];
-          _seasonTitle = rawTitle is String && rawTitle.trim().isNotEmpty
-              ? rawTitle.trim()
-              : '合集';
-          return;
+          final title = rawTitle is String ? rawTitle.trim() : '';
+          seed.seasonTitle = title.isEmpty ? '合集' : title;
+          seed.seasonEpisodes = List<FeedVideo>.unmodifiable(episodes);
         }
       }
     }
@@ -466,7 +468,7 @@ class VerticalFeedController extends GetxController with BlockMixin {
 
   Future<void> loadMore({bool initial = false}) async {
     // 合集模式是封闭列表：上下滑只走剧集，绝不追加推荐视频
-    if (_seasonTitle != null) return;
+    if (_seasonTitle.value != null) return;
     if (_closed) return;
     if (loading.value) return;
     if (end.value) return;
@@ -539,7 +541,9 @@ class VerticalFeedController extends GetxController with BlockMixin {
 
   /// 当前页之后不足 [prefetchAhead] 条就续拉，翻页/换源/重试后都调一次
   void _maybePrefetch() {
-    if (_closed || _seasonTitle != null || end.value || loading.value) return;
+    if (_closed || _seasonTitle.value != null || end.value || loading.value) {
+      return;
+    }
     if (aheadCount >= prefetchAhead) return;
     unawaited(loadMore());
   }
@@ -619,6 +623,8 @@ class VerticalFeedController extends GetxController with BlockMixin {
             if (response.stat?.reply != null) {
               video.replyCount = response.stat?.reply;
             }
+            // 详情里才知道这条在不在某个 UP 合集里：只挂上归属供展示入口
+            video.attachSeason(response);
             videos.refresh();
             // 详情里可能才拿到 upMid，补一次 UP 主粉丝/认证
             unawaited(_loadUpInfo(video));
@@ -801,7 +807,7 @@ class VerticalFeedController extends GetxController with BlockMixin {
     var next = completedIndex + 1;
     if (next >= videos.length) {
       // 合集最后一集播完就停在这里，不再续拉推荐
-      if (_seasonTitle != null) return;
+      if (_seasonTitle.value != null) return;
       await loadMore();
       if (_closed || currentIndex.value != completedIndex) return;
       next = completedIndex + 1;
@@ -843,6 +849,8 @@ class VerticalFeedController extends GetxController with BlockMixin {
           video.initCoinCount(coin.toInt());
           changed = true;
         }
+        // 推荐流卡片不带合集信息：详情回来后记下归属，「合集」入口据此展示
+        if (video.attachSeason(response)) changed = true;
         if (changed) videos.refresh();
       }
     } catch (_) {}
@@ -962,6 +970,7 @@ class VerticalFeedController extends GetxController with BlockMixin {
           if (response.stat?.reply != null) {
             video.replyCount = response.stat?.reply;
           }
+          video.attachSeason(response);
           if (video.duration <= 0) {
             video.duration = response.duration ?? 0;
           }
@@ -1067,9 +1076,188 @@ class VerticalFeedController extends GetxController with BlockMixin {
     );
   }
 
+  /// 替换上下滑列表并定位到目标页：换一份 PageController 让新列表从目标页
+  /// 开始，避免旧列表的滚动偏移落到新列表的错误位置。旧 controller 等这一帧
+  /// 重建完、PageView 改挂新 controller 后再释放。
+  void _replaceFeed(List<FeedVideo> next, int targetIndex) {
+    if (next.isEmpty) return;
+    final target = targetIndex < 0
+        ? 0
+        : (targetIndex >= next.length ? next.length - 1 : targetIndex);
+    final old = pageController;
+    pageController = PageController(initialPage: target);
+    currentIndex.value = target;
+    videos.assignAll(next);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      old.dispose();
+    });
+  }
+
+  /// 判断两条列表项是不是同一个实际视频：bvid 相同；若两边 cid 都已知且不同，
+  /// 说明是同一稿件的不同分P，不算同一条。
+  static bool sameEpisode(FeedVideo a, FeedVideo b) {
+    final ab = a.bvid;
+    if (ab == null || ab.isEmpty || ab != b.bvid) return false;
+    final ac = a.cid;
+    final bc = b.cid;
+    if (ac != null && ac > 0 && bc != null && bc > 0 && ac != bc) return false;
+    return true;
+  }
+
+  /// 合集面板里点了某一集：推荐流下首次调用才进入合集模式并保存推荐列表，
+  /// 已经在合集模式里再选就是切到对应剧集。
+  void selectSeasonEpisode({
+    required String title,
+    required List<FeedVideo> episodes,
+    required int index,
+  }) {
+    unawaited(_enterSeason(title: title, episodes: episodes, index: index));
+  }
+
+  Future<void> _enterSeason({
+    required String title,
+    required List<FeedVideo> episodes,
+    required int index,
+  }) async {
+    if (_closed || episodes.isEmpty || index < 0 || index >= episodes.length) {
+      return;
+    }
+    final current = currentVideo;
+    final wasInSeason = isSeasonMode;
+    if (!wasInSeason) {
+      _savedRecommendVideos = List<FeedVideo>.of(videos);
+      _savedRecommendIndex = currentIndex.value;
+      _savedRecommendInitialIndex = _initialIndex;
+    }
+    // 作废在途的推荐分页/预取/起播：合集是封闭列表，旧结果不能再追加或起播
+    _listToken++;
+    loading.value = false;
+    _playToken++;
+    _cancelStallWatchdog();
+    _autoNextDebounce?.cancel();
+    _autoNextDebounce = null;
+    final normalizedTitle = title.trim();
+    _seasonTitle.value = normalizedTitle.isEmpty ? '合集' : normalizedTitle;
+    _seasonEpisodes = List<FeedVideo>.unmodifiable(episodes);
+    // 选中的就是当前正在播的这条（且播放器确实在它上面）：沿用同一个对象和
+    // 活源，不重新起播；否则把播放器切到选中的剧集。
+    final keepSource =
+        current != null &&
+        !switching.value &&
+        isPlayerOnVideo(currentIndex.value) &&
+        sameEpisode(current, episodes[index]);
+    final next = List<FeedVideo>.of(episodes);
+    if (keepSource) {
+      next[index] = current;
+      _initialIndex = index;
+    } else if (_fromPlayer && !_switchedAway) {
+      // 播放器源即将换成别的视频：退出竖屏时不能再按视频页首条处理
+      _switchedAway = true;
+      _onSwitchedAway?.call();
+    }
+    _replaceFeed(next, index);
+    _seasonEpisodes = List<FeedVideo>.unmodifiable(next);
+    if (keepSource) {
+      engage.bind(current);
+      unawaited(_loadUpInfo(current));
+      return;
+    }
+    itemError.value = null;
+    dmTrend.value = <double>[];
+    resetZoom();
+    await play(index, force: true);
+  }
+
+  /// 从合集返回推荐流：恢复进入合集前保存的推荐列表与位置。
+  /// 播放器里若仍是原来源（比如选了当前这条、没真正换源）就继续播，不动进度。
+  void exitSeason() {
+    if (_closed || !isSeasonMode) return;
+    final saved = _savedRecommendVideos;
+    _seasonTitle.value = null;
+    _seasonEpisodes = const <FeedVideo>[];
+    _savedRecommendVideos = null;
+    if (saved == null || saved.isEmpty) return;
+    final idx = _savedRecommendIndex < 0
+        ? 0
+        : (_savedRecommendIndex >= saved.length
+              ? saved.length - 1
+              : _savedRecommendIndex);
+    final current = currentVideo;
+    final keepSource =
+        current != null &&
+        !switching.value &&
+        isPlayerOnVideo(currentIndex.value) &&
+        sameEpisode(current, saved[idx]);
+    _listToken++;
+    loading.value = false;
+    _playToken++;
+    _cancelStallWatchdog();
+    _autoNextDebounce?.cancel();
+    _autoNextDebounce = null;
+    final savedInitial = _savedRecommendInitialIndex;
+    _replaceFeed(List<FeedVideo>.of(saved), idx);
+    // 回到推荐流后首条口径恢复为进入合集前的位置（通常是视频页那条在第 0 页）
+    _initialIndex = savedInitial;
+    if (keepSource) {
+      // 原来源没换过：恢复原来的首条位置口径，继续由它接管退出/画中画
+      final now = currentVideo;
+      if (now != null) {
+        engage.bind(now);
+        unawaited(_loadUpInfo(now));
+      }
+      _maybePrefetch();
+      return;
+    }
+    // 播放器里现在是合集剧集而不是推荐流这一条：按已换源处理
+    if (_fromPlayer && !_switchedAway) {
+      _switchedAway = true;
+      _onSwitchedAway?.call();
+    }
+    itemError.value = null;
+    dmTrend.value = <double>[];
+    resetZoom();
+    unawaited(play(idx, force: true));
+  }
+
+  /// 底部信息栏的「合集」入口：弹出当前视频所属合集的剧集列表。
+  /// 推荐流下取当前视频详情带回来的归属；合集模式下取当前合集本身。
+  void openSeasonSheet(BuildContext context) {
+    overlayVisible.value = true;
+    final current = currentVideo;
+    if (current == null) return;
+    final String title;
+    final List<FeedVideo> episodes;
+    final int selected;
+    final bool inSeason = isSeasonMode;
+    if (inSeason) {
+      title = _seasonTitle.value ?? '合集';
+      episodes = _seasonEpisodes;
+      selected = currentIndex.value;
+    } else {
+      if (!current.hasSeason) return;
+      title = current.seasonDisplayTitle;
+      episodes = current.seasonEpisodes;
+      selected = current.seasonPosition;
+    }
+    if (episodes.isEmpty) return;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black45,
+      isScrollControlled: true,
+      builder: (_) => VerticalFeedSeasonSheet(
+        controller: this,
+        title: title,
+        episodes: episodes,
+        selectedIndex: selected,
+        showBackToRecommend: inSeason,
+      ),
+    );
+  }
+
   void onRefresh() {
     // 合集模式没有「换一批推荐」，列表以 UP 合集为准
-    if (_seasonTitle != null) return;
+    if (_seasonTitle.value != null) return;
     // 作废在途的取流/列表加载/自动翻页：换一批之后旧请求回来不能再把旧视频
     // 起播，也不能把旧分页追加进新列表
     _playToken++;

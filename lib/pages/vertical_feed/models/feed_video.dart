@@ -81,6 +81,41 @@ class FeedVideo {
   /// 横屏是默认形态，不额外标记，只有竖屏才在 UI 上标出来。
   bool? isVertical;
 
+  /// 当前视频所属的 UP 合集（剧集）标题与完整剧集列表。
+  /// 只用于在竖屏里展示「合集」入口、点了再弹出列表；
+  /// 为空表示这条视频没有可进入的合集，竖屏默认仍然刷推荐流。
+  String? seasonTitle;
+  List<FeedVideo> seasonEpisodes = const <FeedVideo>[];
+
+  /// 当前视频在所属合集里的下标；不在合集里或还没拿到合集信息时为 -1。
+  int get seasonPosition => findSeasonIndex(
+    seasonEpisodes,
+    bvid: bvid,
+    cid: cid,
+    aid: aid,
+  );
+
+  /// 是否展示「合集」入口：必须确认当前视频确实在这个合集里。
+  bool get hasSeason => seasonPosition >= 0;
+
+  String get seasonDisplayTitle {
+    final raw = seasonTitle?.trim();
+    return raw == null || raw.isEmpty ? '合集' : raw;
+  }
+
+  /// 从详情响应里提取合集信息并挂到当前视频上；当前视频不在合集里、或详情
+  /// 没带合集时保持原状并返回 false。只记录归属，不会因此自动进入合集播放。
+  bool attachSeason(VideoDetailData detail) {
+    final episodes = fromUgcSeason(detail);
+    if (episodes.isEmpty) return false;
+    final index = findSeasonIndex(episodes, bvid: bvid, cid: cid, aid: aid);
+    if (index < 0) return false;
+    final rawTitle = detail.ugcSeason?.title?.trim();
+    seasonTitle = rawTitle == null || rawTitle.isEmpty ? '合集' : rawTitle;
+    seasonEpisodes = List<FeedVideo>.unmodifiable(episodes);
+    return true;
+  }
+
   /// UP 主认证徽章：仅个人/机构认证显示闪电，其余不显示。
   BadgeType get upBadgeType {
     if (upOfficialType == 0) return BadgeType.person;

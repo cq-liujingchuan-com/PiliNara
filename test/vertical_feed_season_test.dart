@@ -262,4 +262,75 @@ void main() {
       );
     });
   });
+
+  group('FeedVideo 合集归属只用于展示入口', () {
+    Map<String, dynamic> seasonDetail({String? title = '我的合集'}) => _detail(
+      ugcSeason: {
+        'id': 99,
+        'title': title,
+        'sections': [
+          {
+            'id': 1,
+            'episodes': [
+              _episode(
+                aid: 101,
+                bvid: 'BVfirst',
+                cid: 11,
+                title: '第一集',
+                pic: 'p1.jpg',
+              ),
+              _episode(
+                aid: 102,
+                bvid: 'BVsecond',
+                cid: 12,
+                title: '第二集',
+                pic: 'p2.jpg',
+              ),
+            ],
+          },
+        ],
+      },
+    );
+
+    test('属于合集的推荐视频挂上标题、剧集列表与所在位置', () {
+      final detail = VideoDetailData.fromJson(seasonDetail());
+      final rec = FeedVideo(
+        aid: 102,
+        bvid: 'BVsecond',
+        cid: 12,
+        title: '第二集',
+      );
+      expect(rec.hasSeason, isFalse);
+      expect(rec.attachSeason(detail), isTrue);
+      expect(rec.hasSeason, isTrue);
+      expect(rec.seasonDisplayTitle, '我的合集');
+      expect(rec.seasonPosition, 1);
+      expect(rec.seasonEpisodes.map((e) => e.bvid), ['BVfirst', 'BVsecond']);
+    });
+
+    test('没有合集或不属于该合集的视频不出现合集入口', () {
+      final plain = FeedVideo(aid: 101, bvid: 'BVfirst', cid: 11);
+      expect(
+        plain.attachSeason(VideoDetailData.fromJson(_detail())),
+        isFalse,
+      );
+      expect(plain.hasSeason, isFalse);
+
+      final outsider = FeedVideo(aid: 999, bvid: 'BVother', cid: 99);
+      expect(
+        outsider.attachSeason(VideoDetailData.fromJson(seasonDetail())),
+        isFalse,
+      );
+      expect(outsider.hasSeason, isFalse);
+      expect(outsider.seasonEpisodes, isEmpty);
+    });
+
+    test('合集标题为空时回退成「合集」', () {
+      final detail = VideoDetailData.fromJson(seasonDetail(title: '   '));
+      final rec = FeedVideo(aid: 101, bvid: 'BVfirst', cid: 11);
+      expect(rec.attachSeason(detail), isTrue);
+      expect(rec.hasSeason, isTrue);
+      expect(rec.seasonDisplayTitle, '合集');
+    });
+  });
 }

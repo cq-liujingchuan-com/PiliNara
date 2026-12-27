@@ -1104,8 +1104,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     );
     seed.bvid ??= videoDetailController.bvid;
     if (seed.bvid == null || seed.bvid!.isEmpty) return;
-    // 当前视频属于 UP 合集（剧集）时，把整份合集按原顺序带进竖屏：
-    // 上下滑只在这份剧集列表里切换，不再混入推荐流。
+    // 当前视频属于 UP 合集（剧集）时，把整份合集按原顺序带给竖屏：
+    // 只用于在信息栏展示「合集」入口，默认仍刷推荐流；用户点开合集并选了
+    // 某一集后才进入合集播放列表。
     final seasonEpisodes = FeedVideo.fromUgcSeason(detail);
     videoDetailController.beginVerticalFeedEntry();
     Get.toNamed(

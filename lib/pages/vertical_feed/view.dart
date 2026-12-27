@@ -459,9 +459,22 @@ class _FeedItemPage extends StatelessWidget {
                                     video: video,
                                     active: active,
                                     isEnd: isEnd,
-                                    seasonTitle: controller.seasonTitle,
-                                    seasonIndex: index + 1,
-                                    seasonCount: controller.videos.length,
+                                    seasonMode: controller.isSeasonMode,
+                                    seasonTitle: controller.isSeasonMode
+                                        ? controller.seasonTitle
+                                        : (video.hasSeason
+                                              ? video.seasonDisplayTitle
+                                              : null),
+                                    seasonIndex: controller.isSeasonMode
+                                        ? index + 1
+                                        : (video.hasSeason
+                                              ? video.seasonPosition + 1
+                                              : 0),
+                                    seasonCount: controller.isSeasonMode
+                                        ? controller.videos.length
+                                        : (video.hasSeason
+                                              ? video.seasonEpisodes.length
+                                              : 0),
                                   ),
                                 ),
                                 Padding(
@@ -990,6 +1003,7 @@ class _BottomInfo extends StatelessWidget {
     required this.video,
     required this.active,
     required this.isEnd,
+    required this.seasonMode,
     this.seasonTitle,
     this.seasonIndex = 0,
     this.seasonCount = 0,
@@ -999,6 +1013,9 @@ class _BottomInfo extends StatelessWidget {
   final FeedVideo video;
   final bool active;
   final bool isEnd;
+
+  /// 是否已经进入合集播放列表模式（只有用户选了某一集后才是 true）
+  final bool seasonMode;
 
   /// 非空表示正在 UP 合集（剧集）模式里上下滑
   final String? seasonTitle;
@@ -1097,26 +1114,51 @@ class _BottomInfo extends StatelessWidget {
             ),
             if (seasonTitle != null) ...[
               const SizedBox(height: 4),
-              Row(
-                children: [
-                  const Icon(
-                    Icons.video_collection_outlined,
-                    size: 13,
-                    color: Color(0xFFFB7299),
+              // 合集入口：推荐流里只有当前视频属于某个合集才出现；点开弹出
+              // 剧集列表，选了某一集才真正进入合集播放列表。已在合集里时
+              // 点它还能换集或退出合集回到推荐流。
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  feedBack();
+                  controller.openSeasonSheet(context);
+                },
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
+                  decoration: BoxDecoration(
+                    color: Colors.white12,
+                    borderRadius: BorderRadius.circular(6),
                   ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      '合集 · $seasonTitle · $seasonIndex/$seasonCount',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Colors.white70,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.video_collection_outlined,
+                        size: 13,
+                        color: Color(0xFFFB7299),
                       ),
-                    ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          seasonMode
+                              ? '合集 · $seasonTitle · $seasonIndex/$seasonCount'
+                              : '合集 · $seasonTitle · 共$seasonCount集',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Colors.white70,
+                          ),
+                        ),
+                      ),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 15,
+                        color: Colors.white54,
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ],
             const SizedBox(height: 6),
@@ -1159,9 +1201,7 @@ class _BottomInfo extends StatelessWidget {
             if (isEnd) ...[
               const SizedBox(height: 6),
               Text(
-                seasonTitle != null
-                    ? '已到合集最后一个视频 · 可上下滑动回看'
-                    : '没有更多推荐了 · 右上角更多里可换一批',
+                seasonMode ? '已到合集最后一个视频 · 可上下滑动回看' : '没有更多推荐了 · 右上角更多里可换一批',
                 style: const TextStyle(fontSize: 11, color: Colors.white38),
               ),
             ],
