@@ -43,6 +43,11 @@ class VerticalFeedController extends GetxController with BlockMixin {
   late PageController pageController;
   final RxList<FeedVideo> videos = <FeedVideo>[].obs;
   final RxInt currentIndex = RxInt(0);
+
+  /// 每次整体替换上下滑列表（进/出合集）自增，作为 PageView 的 key。
+  /// 只换 controller 时 PageView 会复用旧的 ScrollPosition，新 controller 的
+  /// initialPage 不生效，页面仍停在旧列表的页码；换 key 强制重建 ScrollPosition。
+  int feedGeneration = 0;
   final RxBool loading = RxBool(false);
   final RxBool end = RxBool(false);
   final RxnString listError = RxnString();
@@ -1077,14 +1082,17 @@ class VerticalFeedController extends GetxController with BlockMixin {
   }
 
   /// 替换上下滑列表并定位到目标页：换一份 PageController 让新列表从目标页
-  /// 开始，避免旧列表的滚动偏移落到新列表的错误位置。旧 controller 等这一帧
-  /// 重建完、PageView 改挂新 controller 后再释放。
+  /// 开始，避免旧列表的滚动偏移落到新列表的错误位置。同时自增 feedGeneration
+  /// 换掉 PageView 的 key，否则 Flutter 会把新 controller 挂到旧 ScrollPosition 上，
+  /// initialPage 被忽略，页面内容停在旧页码，而 currentIndex/播放器已经是新页码。
+  /// 旧 controller 等这一帧重建完、旧 PageView 卸载后再释放。
   void _replaceFeed(List<FeedVideo> next, int targetIndex) {
     if (next.isEmpty) return;
     final target = targetIndex < 0
         ? 0
         : (targetIndex >= next.length ? next.length - 1 : targetIndex);
     final old = pageController;
+    feedGeneration++;
     pageController = PageController(initialPage: target);
     currentIndex.value = target;
     videos.assignAll(next);

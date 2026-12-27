@@ -139,6 +139,9 @@ class _VerticalFeedPageState extends State<VerticalFeedPage> {
               // 重建会把正在进行的拖拽一起丢掉
               child: Obx(
                 () => PageView.builder(
+                  // 进/出合集整体换列表时会自增，强制新建 PageView 状态，
+                  // 让新 PageController 的 initialPage 真正生效
+                  key: ValueKey<int>(controller.feedGeneration),
                   controller: controller.pageController,
                   scrollDirection: Axis.vertical,
                   // 双指按住期间禁止翻页，缩放才能稳稳拿到手势
