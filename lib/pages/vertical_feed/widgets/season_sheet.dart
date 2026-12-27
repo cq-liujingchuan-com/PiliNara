@@ -1,4 +1,5 @@
 import 'package:PiliPlus/pages/vertical_feed/controller.dart';
+import 'package:PiliPlus/pages/vertical_feed/feed_style.dart';
 import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,22 +26,15 @@ class VerticalFeedSeasonSheet extends StatelessWidget {
   /// 已经在合集模式里时，面板底部给一个返回推荐流的出口
   final bool showBackToRecommend;
 
-  static final _theme = ThemeData(
-    brightness: Brightness.dark,
-    colorScheme: const ColorScheme.dark(
-      primary: Color(0xFFFB7299),
-      secondary: Color(0xFFFB7299),
-    ),
-  );
-
-  static const _pink = Color(0xFFFB7299);
   static const _panel = Color(0xFF1C1C1F);
 
   @override
   Widget build(BuildContext context) {
     final screenHeight = MediaQuery.sizeOf(context).height;
+    final theme = verticalFeedSheetTheme(context);
+    final accent = theme.colorScheme.primary;
     return Theme(
-      data: _theme,
+      data: theme,
       child: Container(
         decoration: const BoxDecoration(
           color: _panel,
@@ -59,10 +53,10 @@ class VerticalFeedSeasonSheet extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(20, 16, 12, 4),
                 child: Row(
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.video_collection_outlined,
                       size: 20,
-                      color: _pink,
+                      color: accent,
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -82,7 +76,7 @@ class VerticalFeedSeasonSheet extends StatelessWidget {
                       visualDensity: VisualDensity.compact,
                       onPressed: () => Navigator.of(context).pop(),
                       icon: const Icon(
-                        Icons.close_rounded,
+                        Icons.close,
                         size: 20,
                         color: Colors.white70,
                       ),
@@ -130,7 +124,7 @@ class VerticalFeedSeasonSheet extends StatelessWidget {
                   dense: true,
                   contentPadding: const EdgeInsets.symmetric(horizontal: 20),
                   leading: const Icon(
-                    Icons.swap_vert_rounded,
+                    Icons.swap_vert,
                     size: 20,
                     color: Colors.white70,
                   ),
@@ -166,8 +160,6 @@ class _EpisodeTile extends StatelessWidget {
   final bool isCurrent;
   final VoidCallback onTap;
 
-  static const _pink = Color(0xFFFB7299);
-
   String get _durationLabel {
     final seconds = episode.duration;
     if (seconds <= 0) return '';
@@ -183,6 +175,8 @@ class _EpisodeTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final duration = _durationLabel;
+    // 面板外层已用深色 Theme 包好，primary 就是竖屏强调色
+    final accent = Theme.of(context).colorScheme.primary;
     return ListTile(
       dense: true,
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
@@ -190,7 +184,7 @@ class _EpisodeTile extends StatelessWidget {
         width: 30,
         child: Center(
           child: isCurrent
-              ? const Icon(Icons.play_arrow_rounded, size: 20, color: _pink)
+              ? Icon(Icons.play_arrow, size: 20, color: accent)
               : Text(
                   '${index + 1}',
                   style: const TextStyle(fontSize: 13, color: Colors.white38),
@@ -205,7 +199,7 @@ class _EpisodeTile extends StatelessWidget {
           fontSize: 14,
           height: 1.3,
           fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w400,
-          color: isCurrent ? _pink : Colors.white,
+          color: isCurrent ? accent : Colors.white,
         ),
       ),
       trailing: duration.isEmpty

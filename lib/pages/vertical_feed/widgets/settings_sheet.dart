@@ -1,4 +1,5 @@
 import 'package:PiliPlus/pages/vertical_feed/controller.dart';
+import 'package:PiliPlus/pages/vertical_feed/feed_style.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:get/get.dart';
@@ -12,18 +13,12 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
 
   final VerticalFeedController controller;
 
-  static final _theme = ThemeData(
-    brightness: Brightness.dark,
-    colorScheme: const ColorScheme.dark(
-      primary: Color(0xFFFB7299),
-      secondary: Color(0xFFFB7299),
-    ),
-  );
-
   @override
   Widget build(BuildContext context) {
+    final theme = verticalFeedSheetTheme(context);
+    final accent = theme.colorScheme.primary;
     return Theme(
-      data: _theme,
+      data: theme,
       child: Container(
         decoration: const BoxDecoration(
           color: Color(0xFF1C1C1F),
@@ -56,16 +51,16 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
                   style: TextStyle(fontSize: 12, color: Colors.white54),
                 ),
               ),
-              _qualityList(),
-              _speedSection(),
+              _qualityList(accent),
+              _speedSection(accent),
               const Divider(height: 1, indent: 20, endIndent: 20),
-              _fitSection(),
+              _fitSection(accent),
               // 合集剧集模式下列表是固定的，换一批推荐只属于推荐流
               if (!controller.isSeasonMode)
                 ListTile(
                   dense: true,
                   contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-                  leading: const Icon(Icons.refresh_rounded, size: 20),
+                  leading: const Icon(Icons.refresh, size: 20),
                   title: const Text('换一批推荐', style: TextStyle(fontSize: 14)),
                   onTap: () {
                     Get.back();
@@ -80,7 +75,7 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
   }
 
   /// 倍速：和横屏播放器同一个 speedList、同一个调速入口
-  Widget _speedSection() {
+  Widget _speedSection(Color accent) {
     final player = controller.plPlayerController;
     return Obx(() {
       final current = player.playbackSpeed;
@@ -102,6 +97,7 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
               children: player.speedList.map((speed) {
                 final isCurrent = (speed - current).abs() < 0.01;
                 return _chip(
+                  accent,
                   '${speed}X',
                   isCurrent,
                   () => player.setManualPlaybackSpeed(speed),
@@ -115,7 +111,7 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
   }
 
   /// 画面比例：照搬横屏那份 VideoFitType 列表和 toggleVideoFit
-  Widget _fitSection() {
+  Widget _fitSection(Color accent) {
     final player = controller.plPlayerController;
     return Obx(() {
       final current = player.videoFit.value;
@@ -137,6 +133,7 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
               children: VideoFitType.values
                   .map(
                     (fit) => _chip(
+                      accent,
                       fit.desc,
                       fit == current,
                       () => player.toggleVideoFit(fit),
@@ -150,7 +147,12 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
     });
   }
 
-  Widget _chip(String label, bool selected, VoidCallback onTap) {
+  Widget _chip(
+    Color accent,
+    String label,
+    bool selected,
+    VoidCallback onTap,
+  ) {
     return GestureDetector(
       onTap: () {
         feedBack();
@@ -159,24 +161,24 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
-          color: selected ? const Color(0x33FB7299) : Colors.white10,
+          color: selected ? accent.withValues(alpha: 0.2) : Colors.white10,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: selected ? const Color(0xFFFB7299) : Colors.transparent,
+            color: selected ? accent : Colors.transparent,
           ),
         ),
         child: Text(
           label,
           style: TextStyle(
             fontSize: 12,
-            color: selected ? const Color(0xFFFB7299) : Colors.white70,
+            color: selected ? accent : Colors.white70,
           ),
         ),
       ),
     );
   }
 
-  Widget _qualityList() {
+  Widget _qualityList(Color accent) {
     return Obx(() {
       final formats = controller.formats;
       if (formats.isEmpty) {
@@ -215,17 +217,17 @@ class VerticalFeedSettingsSheet extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 14,
                   color: isCurrent
-                      ? const Color(0xFFFB7299)
+                      ? accent
                       : enabled
                       ? Colors.white
                       : Colors.white24,
                 ),
               ),
               trailing: isCurrent
-                  ? const Icon(
-                      Icons.check_rounded,
+                  ? Icon(
+                      Icons.check,
                       size: 18,
-                      color: Color(0xFFFB7299),
+                      color: accent,
                     )
                   : null,
             );
