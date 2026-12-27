@@ -127,6 +127,12 @@ class PipOverlayService {
           identical(_savedController, owner) &&
           identical(_savedPlayerController, player),
       isPlaying: () => player.videoPlayerController?.state.playing ?? false,
+      // 暂停图标只说明 media_kit 的 Dart 状态为 playing（它在等原生回执之前
+      // 就置了 true）。真正判断是否在播要看进度有没有前进：交接时若某次原生
+      // 调用卡住或音频会话被迟到的暂停关掉，状态会一直显示「正在播放」而画面
+      // 静止，旧看护只看 state.playing 就会认为一切正常、什么都不做。
+      position: () =>
+          player.videoPlayerController?.state.position.inMilliseconds,
       isCompleted: () =>
           (player.videoPlayerController?.state.completed ?? false) ||
           player.playerStatus.isCompleted,

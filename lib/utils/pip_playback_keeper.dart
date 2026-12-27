@@ -2,6 +2,7 @@ import 'dart:async';
 
 typedef PipPlaybackProbe = bool Function();
 typedef PipPlaybackResume = Future<void> Function();
+typedef PipPlaybackPositionProbe = int? Function();
 
 /// Guards the hand-off from a full player page to the in-app PiP window.
 ///
@@ -9,9 +10,11 @@ typedef PipPlaybackResume = Future<void> Function();
 /// Its disposal can reach the native player a few frames after the PiP overlay
 /// is already visible, pausing playback natively. The Dart status may even
 /// still say `playing` at that point, so checking [PlayerStatus] once in the
-/// next frame is not enough. This keeper watches the *actual* playback state
-/// and keeps watching for as long as the PiP session keeps the explicit play
-/// intent (a late teardown pause can land well after the route animation).
+/// next frame is not enough. media_kit also sets `state.playing = true`
+/// *before* it awaits the native reply, so a stalled hand-off shows the pause
+/// icon while nothing moves. This keeper therefore also watches the playback
+/// position: a player that claims to be playing but has not advanced for
+/// [stallThreshold] is treated as paused and re-driven.
 class PipPlaybackKeeper {
   PipPlaybackKeeper({
     required this.isOwner,
@@ -19,10 +22,14 @@ class PipPlaybackKeeper {
     required this.isCompleted,
     required this.resume,
     bool Function()? isForeground,
+    this.position,
+    this.stallThreshold = const Duration(milliseconds: 1200),
+    DateTime Function()? now,
     this.schedule = defaultSchedule,
     this.repeatInterval,
     this.resumeTimeout = const Duration(seconds: 2),
-  }) : isForeground = isForeground ?? _alwaysForeground;
+  }) : isForeground = isForeground ?? _alwaysForeground,
+       now = now ?? DateTime.now;
 
   /// Covers the whole route teardown, not just one animation: the popped
   /// page can be unmounted before GetX runs its delayed onClose, and a stale
@@ -55,6 +62,12 @@ class PipPlaybackKeeper {
   final PipPlaybackProbe isCompleted;
   final PipPlaybackResume resume;
   final PipPlaybackProbe isForeground;
+  /// Playback position in milliseconds. When provided together with
+  /// [stallThreshold], a "playing" player whose position stops advancing is
+  /// resumed as well.
+  final PipPlaybackPositionProbe? position;
+  final Duration stallThreshold;
+  final DateTime Function() now;
   final List<Duration> schedule;
 
   /// When non-null, observation continues after [schedule] with this interval
@@ -73,6 +86,32 @@ class PipPlaybackKeeper {
   bool _resuming = false;
   bool get isRunning => _timer != null || _resuming;
 
+  int? _lastPosition;
+  DateTime? _lastProgressAt;
+
+  /// True when the player reports playing but its position has not moved for
+  /// at least [stallThreshold]. Returns false when no position probe is wired.
+  bool _isStalled() {
+    final probe = position;
+    if (probe == null) return false;
+    final current = probe();
+    if (current == null) return false;
+    final at = now();
+    final last = _lastPosition;
+    final lastAt = _lastProgressAt;
+    if (last == null || lastAt == null || current != last) {
+      _lastPosition = current;
+      _lastProgressAt = at;
+      return false;
+    }
+    return at.difference(lastAt) >= stallThreshold;
+  }
+
+  void _resetProgress() {
+    _lastPosition = null;
+    _lastProgressAt = null;
+  }
+
   /// Call after the PiP overlay has been handed the player for an explicit
   /// manual "keep playing" transition. It does not change user intent: once
   /// the window has elapsed, or ownership is gone, or playback completed, it
@@ -81,6 +120,7 @@ class PipPlaybackKeeper {
     if (_disposed) return;
     _timer?.cancel();
     _timer = null;
+    _resetProgress();
     final generation = ++_generation;
     _schedule(generation, 0);
   }
@@ -122,7 +162,12 @@ class PipPlaybackKeeper {
     }
     // A hand-off pause is only transient. If the app is not in the
     // foreground, leaving playback paused is the expected behaviour.
-    if (!isPlaying() && !_resuming) {
+    // A player that claims to be playing while the position is frozen (the
+    // native reply never landed, or a late pause deactivated the audio
+    // session after the first resume) needs the same re-drive.
+    final playing = isPlaying();
+    final stalled = playing && _isStalled();
+    if ((!playing || stalled) && !_resuming) {
       _resuming = true;
       try {
         final attempt = resume();
@@ -134,6 +179,8 @@ class PipPlaybackKeeper {
       } finally {
         _resuming = false;
       }
+      // Give the player a fresh stall window before re-driving it again.
+      _resetProgress();
       if (_disposed || generation != _generation) return;
     }
     _schedule(generation, nextIndex);
@@ -143,6 +190,7 @@ class PipPlaybackKeeper {
     _generation++;
     _timer?.cancel();
     _timer = null;
+    _resetProgress();
   }
 
   /// Stops observing without preventing a later [start] on the same keeper.

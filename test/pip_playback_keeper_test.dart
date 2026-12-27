@@ -276,4 +276,75 @@ void main() {
     expect(playing, isTrue);
     keeper.dispose();
   });
+
+  test('re-drives a player that claims playing while the picture is frozen', () async {
+    // 真机现象：小窗按钮是暂停图标（Dart 状态 playing），但画面声音都没在播。
+    // media_kit 的 play() 先把 state.playing 置 true 再等原生回执，状态会撒谎。
+    var nativePlaying = false;
+    var resumeCalls = 0;
+    final started = DateTime.now();
+    int position() => nativePlaying
+        ? 5000 + DateTime.now().difference(started).inMilliseconds
+        : 5000;
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => true,
+      isPlaying: () => true,
+      isCompleted: () => false,
+      position: position,
+      resume: () async {
+        resumeCalls++;
+        nativePlaying = true;
+      },
+      schedule: _fast,
+      repeatInterval: const Duration(milliseconds: 10),
+      stallThreshold: const Duration(milliseconds: 40),
+    );
+    keeper.start();
+    await Future<void>.delayed(const Duration(milliseconds: 240));
+    expect(resumeCalls, 1);
+    expect(nativePlaying, isTrue);
+    keeper.dispose();
+  });
+
+  test('frozen playback keeps being retried even when every probe says playing', () async {
+    var attempts = 0;
+    final never = Completer<void>();
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => true,
+      isPlaying: () => true,
+      isCompleted: () => false,
+      position: () => 5000,
+      resume: () async {
+        attempts++;
+        if (attempts == 1) await never.future;
+      },
+      schedule: _fast,
+      repeatInterval: const Duration(milliseconds: 10),
+      stallThreshold: const Duration(milliseconds: 35),
+      resumeTimeout: const Duration(milliseconds: 25),
+    );
+    keeper.start();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(attempts, greaterThanOrEqualTo(2));
+    keeper.dispose();
+  });
+
+  test('advancing position never triggers a resume', () async {
+    var resumeCalls = 0;
+    final started = DateTime.now();
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => true,
+      isPlaying: () => true,
+      isCompleted: () => false,
+      position: () => 1000 + DateTime.now().difference(started).inMilliseconds,
+      resume: () async => resumeCalls++,
+      schedule: _fast,
+      repeatInterval: const Duration(milliseconds: 10),
+      stallThreshold: const Duration(milliseconds: 35),
+    );
+    keeper.start();
+    await Future<void>.delayed(const Duration(milliseconds: 240));
+    expect(resumeCalls, 0);
+    keeper.dispose();
+  });
 }

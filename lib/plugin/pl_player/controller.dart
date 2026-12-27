@@ -2000,7 +2000,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     // 续播命令就永远发不出去，看护每个周期都在同一行失败，小窗一直停在暂停态。
     // 这里改成不等待激活结果：无论音频会话能否激活，都先把原生播放命令发出去。
     _activateAudioSessionForPipHandoff();
-    await player.play();
+    // 关键：必须绕过 media_kit 的串行锁（synchronized: false）。
+    // 退场收尾若有一次 pause() 卡在原生属性回执上，锁会一直被它占着；
+    // 之后每次排队等待锁的 play() 都永远轮不到执行，看护重试多少次都没用。
+    // synchronized: false 直接把 pause=false 发给 mpv，不等那把锁。
+    // 注意 player.play() 会先把 state.playing 置 true 再等原生回执，
+    // 所以 UI 上的暂停图标不能代表真的在播，真正的判据是进度有没有前进。
+    await player.play(synchronized: false);
     _activateAudioSessionForPipHandoff();
     playerStatus = PlayerStatus.playing;
   }
