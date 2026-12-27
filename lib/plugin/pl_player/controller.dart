@@ -1987,41 +1987,63 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     playerStatus = PlayerStatus.playing;
   }
 
-  /// 手动进入应用内小窗后的交接续播：直接驱动底层播放器，不经过
-  /// [_playerCount] 门禁。旧页面在路由退场末尾归还引用计数时，上层
-  /// [play] 可能因计数瞬时为 0 而静默返回，底层播放器却仍然存活；这里
-  /// 只在小窗看护器确认“原生实际处于暂停、仍归本页、应用在前台”时调用。
-  Future<void> resumeForInAppPipHandoff() async {
+  /// 应用内小窗交接续播：完整复现用户在小窗里「点暂停 → 再点播放」的脉冲。
+  ///
+  /// v2.6.5~v2.6.10 一直只补发 play：要么被音频会话/串行锁挡住，要么
+  /// `play(synchronized: false)` 虽把 Dart 状态置成 playing 却没能让 mpv 真正
+  /// 出帧出声（小窗显示暂停图标但画面进度冻结）。真机上唯一被证实有效的恢复
+  /// 动作是用户亲手点两下：先暂停、再播放。这里照做——先把底层真正落到暂停并
+  /// 让音频会话失活，隔一拍后走与播放按钮相同的 [_rawPlay] 路径（等原生回执、
+  /// 激活音频会话、最后才把 playerStatus 置为 playing）。
+  ///
+  /// [shouldContinue] 在暂停脉冲之后、真正续播之前再次确认看护仍然有效：
+  /// 若用户在脉冲期间亲手点了暂停/关闭小窗，绝不能再把播放重新打开。
+  Future<void> resumeForInAppPipHandoff({
+    bool Function()? shouldContinue,
+  }) async {
     final player = _videoPlayerController;
     if (player == null) return;
-    // 退场时的暂停会把音频会话置为 inactive，续播前后都尽力重新激活一次。
-    // 但激活只能尽力而为：iOS 的 AVAudioSession.setActive 在交接瞬间可能抛错，
-    // 也可能迟迟不返回。v2.6.8 把 await 放在原生 play 之前，一旦激活失败或挂住，
-    // 续播命令就永远发不出去，看护每个周期都在同一行失败，小窗一直停在暂停态。
-    // 这里改成不等待激活结果：无论音频会话能否激活，都先把原生播放命令发出去。
+    // 1) 暂停脉冲：直接驱动底层，不依赖上层状态与引用计数。
+    // 即使这次 pause 卡在回执上也不能拖住后面的续播，超时后照常进入下一步。
+    try {
+      await player
+          .pause(synchronized: false)
+          .timeout(const Duration(milliseconds: 600));
+    } catch (_) {}
+    // 与 pause() 相同地让出音频会话（不等待结果）。
+    _setAudioSessionActiveForPipHandoff(false);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    if (!identical(_videoPlayerController, player)) return;
+    if (shouldContinue != null && !shouldContinue()) return;
+    // 2) 与播放按钮同一条续播路径：先原生 play（等回执），再激活音频会话。
     _activateAudioSessionForPipHandoff();
-    // 关键：必须绕过 media_kit 的串行锁（synchronized: false）。
-    // 退场收尾若有一次 pause() 卡在原生属性回执上，锁会一直被它占着；
-    // 之后每次排队等待锁的 play() 都永远轮不到执行，看护重试多少次都没用。
-    // synchronized: false 直接把 pause=false 发给 mpv，不等那把锁。
-    // 注意 player.play() 会先把 state.playing 置 true 再等原生回执，
-    // 所以 UI 上的暂停图标不能代表真的在播，真正的判据是进度有没有前进。
-    await player.play(synchronized: false);
+    if (_playerCount == 0) {
+      // 旧页已归还引用计数但底层播放器仍由小窗持有：绕过门禁，顺序同 _rawPlay。
+      await player.play();
+      audioSessionHandler?.setActive(true);
+      playerStatus = PlayerStatus.playing;
+    } else {
+      await _rawPlay();
+    }
     _activateAudioSessionForPipHandoff();
-    playerStatus = PlayerStatus.playing;
   }
 
-  /// 小窗交接续播时的音频会话激活：吞掉同步异常，调用方不等待其结果。
-  void _activateAudioSessionForPipHandoff() {
+  /// 小窗交接脉冲的音频会话开关：吞掉同步异常，调用方不等待其结果。
+  void _setAudioSessionActiveForPipHandoff(bool active) {
     final handler = audioSessionHandler;
     if (handler == null) return;
     try {
       unawaited(
-        handler.setActive(true).then<void>((_) {}, onError: (_) {}),
+        handler.setActive(active).then<void>((_) {}, onError: (_) {}),
       );
     } catch (_) {
       // 同步抛出同样不能阻断原生续播。
     }
+  }
+
+  /// 续播前尽力重新激活音频会话（原生 play 已发出后调用，不等待结果）。
+  void _activateAudioSessionForPipHandoff() {
+    _setAudioSessionActiveForPipHandoff(true);
   }
 
   /// 播放视频

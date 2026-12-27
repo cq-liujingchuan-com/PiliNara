@@ -347,4 +347,48 @@ void main() {
     expect(resumeCalls, 0);
     keeper.dispose();
   });
+
+  test('isActive gates an in-flight resume after the user takes control', () async {
+    final gate = Completer<void>();
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => true,
+      isPlaying: () => false,
+      isCompleted: () => false,
+      resume: () async {
+        await gate.future;
+      },
+      schedule: _fast,
+    );
+    expect(keeper.isActive, isFalse);
+    keeper.start();
+    expect(keeper.isActive, isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    // User pauses / closes the window while the resume pulse is in flight.
+    keeper.stop();
+    expect(keeper.isActive, isFalse);
+    gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    // The late-finishing resume must observe isActive == false and not re-play.
+    expect(keeper.isActive, isFalse);
+    expect(keeper.isRunning, isFalse);
+    keeper.dispose();
+  });
+
+  test('isActive is true between start and terminal conditions', () async {
+    var owner = true;
+    final keeper = PipPlaybackKeeper(
+      isOwner: () => owner,
+      isPlaying: () => true,
+      isCompleted: () => false,
+      resume: () async {},
+      schedule: _fast,
+    );
+    keeper.start();
+    expect(keeper.isActive, isTrue);
+    owner = false;
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    // Losing ownership terminates the generation and revokes authorisation.
+    expect(keeper.isActive, isFalse);
+    keeper.dispose();
+  });
 }

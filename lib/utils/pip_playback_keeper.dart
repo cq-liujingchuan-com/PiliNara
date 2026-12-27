@@ -84,7 +84,14 @@ class PipPlaybackKeeper {
   int _generation = 0;
   bool _disposed = false;
   bool _resuming = false;
+  bool _active = false;
   bool get isRunning => _timer != null || _resuming;
+
+  /// Whether this keeper is still observing and authorised to resume playback.
+  /// Cleared by [stop], by every terminal condition in [_tick], and by
+  /// [dispose], so an in-flight resume can re-check it before touching the
+  /// player again.
+  bool get isActive => _active && !_disposed;
 
   int? _lastPosition;
   DateTime? _lastProgressAt;
@@ -121,6 +128,7 @@ class PipPlaybackKeeper {
     _timer?.cancel();
     _timer = null;
     _resetProgress();
+    _active = true;
     final generation = ++_generation;
     _schedule(generation, 0);
   }
@@ -187,6 +195,7 @@ class PipPlaybackKeeper {
   }
 
   void _stopGeneration() {
+    _active = false;
     _generation++;
     _timer?.cancel();
     _timer = null;
@@ -203,6 +212,7 @@ class PipPlaybackKeeper {
   /// Cancels the observation, e.g. when the owning page is disposed.
   void dispose() {
     _disposed = true;
+    _active = false;
     _stopGeneration();
   }
 }

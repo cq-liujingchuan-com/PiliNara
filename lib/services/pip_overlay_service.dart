@@ -119,7 +119,8 @@ class PipOverlayService {
   ) {
     _cancelHandoffKeeper();
     final generation = _handoffGeneration;
-    final keeper = PipPlaybackKeeper(
+    late final PipPlaybackKeeper keeper;
+    keeper = PipPlaybackKeeper(
       isOwner: () =>
           generation == _handoffGeneration &&
           isInPipMode &&
@@ -144,9 +145,15 @@ class PipOverlayService {
             state == AppLifecycleState.resumed ||
             state == AppLifecycleState.inactive;
       },
-      // 直接驱动底层播放器：旧页收尾可能刚好把引用计数归还到 0，
-      // 上层 play() 会被门禁静默拦下，原生播放器却仍由小窗持有。
-      resume: player.resumeForInAppPipHandoff,
+      // 续播不是只补发 play，而是复现真机上唯一证实有效的恢复动作：
+      // 先真正暂停并让音频会话失活，再走与播放按钮相同的续播路径。
+      // 脉冲期间若用户亲手暂停/关窗（keeper 已失活）则中止，不覆盖用户意图。
+      resume: () => player.resumeForInAppPipHandoff(
+        shouldContinue: () =>
+            generation == _handoffGeneration &&
+            identical(_handoffKeeper, keeper) &&
+            keeper.isActive,
+      ),
       // 迟到的退场暂停不保证落在固定时间窗内：整个小窗会话持续看护，
       // 只有用户暂停、系统打断、离开前台、播完或小窗关闭才停手。
       repeatInterval: const Duration(milliseconds: 250),
@@ -547,8 +554,9 @@ class PipOverlayService {
     // 原详情页接管 → 再收起」两段异步交接，不能只依赖 State 上的一次性手动标志：
     // 标志一旦没传到 startPip，keepPlayingOnEnter 为 false，看护根本不会启动，
     // 之后任何一次迟到的退场暂停都会让小窗永久停在暂停态。
-    if (keepPlayingOnEnter ||
-        (fromPop && plPlayerController.playerStatus.isPlaying)) {
+    // 进入小窗时本应继续播放的路径全部启动看护：手动入口、Pop 收起、
+    // 以及 Push 收起（原页仍驻栈但同样可能被退场收尾暂停）。
+    if (keepPlayingOnEnter || plPlayerController.playerStatus.isPlaying) {
       // 看护归小窗服务所有：原页面稍后 unmount/dispose 都不会让它停下。
       _startHandoffKeeper(plPlayerController, controller, sessionToken);
     }
