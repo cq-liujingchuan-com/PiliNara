@@ -1,4 +1,5 @@
 import 'package:PiliPlus/common/widgets/custom_arc.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/player_control_metrics.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:material_ui/material_ui.dart';
@@ -42,7 +43,7 @@ class ActionItem extends StatelessWidget {
         : colorScheme.primary;
     Widget child = Icon(
       selectStatus ? selectIcon!.icon! : icon.icon,
-      size: 18,
+      size: PlayerControlMetrics.actionIcon,
       color: selectStatus ? primary : icon.color ?? colorScheme.outline,
       semanticLabel: semanticsLabel,
     );
@@ -61,7 +62,10 @@ class ActionItem extends StatelessWidget {
         ],
       );
     } else {
-      child = SizedBox.square(dimension: 28, child: child);
+      child = SizedBox.square(
+        dimension: PlayerControlMetrics.actionIconBox,
+        child: child,
+      );
     }
 
     child = Material(

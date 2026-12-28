@@ -1,6 +1,7 @@
 import 'package:PiliPlus/common/widgets/custom_icon.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/widgets/action_item.dart';
 import 'package:PiliPlus/plugin/pl_player/models/fullscreen_layout.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/player_control_metrics.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/common_btn.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:material_design_icons_flutter/material_design_icons_flutter.dart';
@@ -11,7 +12,7 @@ class PlayerControlFace extends StatelessWidget {
   const PlayerControlFace({
     super.key,
     required this.control,
-    this.bottomWidth = 42,
+    this.bottomWidth = PlayerControlMetrics.bottomButtonWidth,
     this.fit = '自动',
     this.speed = '1.0X',
     this.quality = '1080P+',
@@ -26,8 +27,8 @@ class PlayerControlFace extends StatelessWidget {
   final String superResolution;
 
   Widget _header(IconData icon, double size) => SizedBox(
-    width: 42,
-    height: 34,
+    width: PlayerControlMetrics.headerButtonWidth,
+    height: PlayerControlMetrics.headerButtonHeight,
     child: IconButton(
       style: const ButtonStyle(padding: WidgetStatePropertyAll(EdgeInsets.zero)),
       onPressed: null,
@@ -36,8 +37,8 @@ class PlayerControlFace extends StatelessWidget {
   );
 
   Widget _action(IconData icon) => SizedBox(
-    width: 42,
-    height: 34,
+    width: PlayerControlMetrics.actionButtonWidth,
+    height: PlayerControlMetrics.actionButtonHeight,
     child: ActionItem(
       expand: false,
       icon: Icon(icon, color: Colors.white),
@@ -45,9 +46,12 @@ class PlayerControlFace extends StatelessWidget {
     ),
   );
 
-  Widget _bottom(IconData icon, [double size = 22]) => ComBtn(
+  Widget _bottom(
+    IconData icon, [
+    double size = PlayerControlMetrics.bottomIcon,
+  ]) => ComBtn(
     width: bottomWidth,
-    height: 30,
+    height: PlayerControlMetrics.bottomButtonHeight,
     icon: Icon(icon, size: size, color: Colors.white),
   );
 
@@ -74,10 +78,22 @@ class PlayerControlFace extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => switch (control) {
-    .pin => _header(Icons.push_pin_outlined, 19),
-    .sponsorSubmit => _header(CustomIcons.shield_play_arrow, 20),
-    .sponsorInfo => _header(MdiIcons.advertisements, 19),
-    .pip => _header(Icons.picture_in_picture_outlined, 19),
+    .pin => _header(
+      Icons.push_pin_outlined,
+      PlayerControlMetrics.headerIcon,
+    ),
+    .sponsorSubmit => _header(
+      CustomIcons.shield_play_arrow,
+      PlayerControlMetrics.headerDanmakuIcon,
+    ),
+    .sponsorInfo => _header(
+      MdiIcons.advertisements,
+      PlayerControlMetrics.headerIcon,
+    ),
+    .pip => _header(
+      Icons.picture_in_picture_outlined,
+      PlayerControlMetrics.headerIcon,
+    ),
     .like => _action(FontAwesomeIcons.thumbsUp),
     .coin => _action(FontAwesomeIcons.b),
     .favorite => _action(FontAwesomeIcons.star),
@@ -88,12 +104,12 @@ class PlayerControlFace extends StatelessWidget {
     .superResolution => _text(superResolution, bottom: true),
     .episode => _bottom(Icons.list),
     .fit => _text(fit, bottom: true),
-    .aiTranslate => _bottom(Icons.translate, 18),
+    .aiTranslate => _bottom(Icons.translate, PlayerControlMetrics.actionIcon),
     .subtitle => _bottom(Icons.closed_caption_off_outlined),
     .speed => _text(speed, bottom: true),
     .qa => _text(quality, bottom: true),
     .lock => _side(FontAwesomeIcons.lockOpen, 15),
-    .screenshot => _side(Icons.photo_camera, 20),
+    .screenshot => _side(Icons.photo_camera, PlayerControlMetrics.headerDanmakuIcon),
     .clock => _text('13:24'),
     .battery => _text('100%'),
     .online => _text('16人正在看', size: 11),

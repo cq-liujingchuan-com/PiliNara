@@ -47,6 +47,7 @@ import 'package:PiliPlus/plugin/pl_player/models/fullscreen_layout.dart';
 import 'package:PiliPlus/plugin/pl_player/models/gesture_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/speed_lock_hint.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/player_control_metrics.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/player_progress_bar.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/app_bar_ani.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/backward_seek.dart';
@@ -488,7 +489,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     final isPlayAll = videoDetailController.isPlayAll;
     final anySeason = isSeason || isPart || isPgc || isPlayAll;
     final isFullScreen = this.isFullScreen;
-    final double widgetWidth = isLandscape && isFullScreen ? 42 : 35;
+    final double widgetWidth = isLandscape && isFullScreen
+        ? PlayerControlMetrics.bottomButtonWidth
+        : PlayerControlMetrics.bottomCompactButtonWidth;
 
     Widget progressWidget(
       BottomControlType bottomControl,
@@ -501,11 +504,11 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       /// 上一集
       BottomControlType.pre => ComBtn(
         width: widgetWidth,
-        height: 30,
+        height: PlayerControlMetrics.bottomButtonHeight,
         tooltip: '上一集',
         icon: const Icon(
           Icons.skip_previous,
-          size: 22,
+          size: PlayerControlMetrics.bottomIcon,
           color: Colors.white,
         ),
         onTap: () {
@@ -518,11 +521,11 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       /// 下一集
       BottomControlType.next => ComBtn(
         width: widgetWidth,
-        height: 30,
+        height: PlayerControlMetrics.bottomButtonHeight,
         tooltip: '下一集',
         icon: const Icon(
           Icons.skip_next,
-          size: 22,
+          size: PlayerControlMetrics.bottomIcon,
           color: Colors.white,
         ),
         onTap: () {
@@ -552,13 +555,13 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
             final show = videoDetailController.showDmTrendChart.value;
             return ComBtn(
               width: widgetWidth,
-              height: 30,
+              height: PlayerControlMetrics.bottomButtonHeight,
               tooltip: '高能进度条',
               icon: DisabledIcon(
                 disable: !show,
                 child: const Icon(
                   Icons.show_chart,
-                  size: 22,
+                  size: PlayerControlMetrics.bottomIcon,
                   color: Colors.white,
                 ),
               ),
@@ -691,13 +694,13 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
             // Fallback: show icon if no segment matched
             return ComBtn(
               width: widgetWidth,
-              height: 30,
+              height: PlayerControlMetrics.bottomButtonHeight,
               tooltip: '分段信息',
               icon: DisabledIcon(
                 disable: !videoDetailController.showVP.value,
                 child: const Icon(
                   CustomIcons.view_headline_rotate_90,
-                  size: 22,
+                  size: PlayerControlMetrics.bottomIcon,
                   color: Colors.white,
                 ),
               ),
@@ -711,11 +714,11 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       /// 选集
       BottomControlType.episode => ComBtn(
         width: widgetWidth,
-        height: 30,
+        height: PlayerControlMetrics.bottomButtonHeight,
         tooltip: '选集',
         icon: const Icon(
           Icons.list,
-          size: 22,
+          size: PlayerControlMetrics.bottomIcon,
           color: Colors.white,
         ),
         onTap: () {
@@ -815,7 +818,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
               ],
               child: SizedBox(
                 width: widgetWidth,
-                height: 30,
+                height: PlayerControlMetrics.bottomButtonHeight,
                 child: const Icon(
                   Icons.translate,
                   size: 18,
@@ -886,16 +889,16 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
               },
               child: SizedBox(
                 width: widgetWidth,
-                height: 30,
+                height: PlayerControlMetrics.bottomButtonHeight,
                 child: val == 0
                     ? const Icon(
                         Icons.closed_caption_off_outlined,
-                        size: 22,
+                        size: PlayerControlMetrics.bottomIcon,
                         color: Colors.white,
                       )
                     : const Icon(
                         Icons.closed_caption_off_rounded,
-                        size: 22,
+                        size: PlayerControlMetrics.bottomIcon,
                         color: Colors.white,
                       ),
               ),
@@ -1018,7 +1021,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         tooltip: '竖屏',
         icon: const Icon(
           Icons.crop_portrait_rounded,
-          size: 24,
+          size: PlayerControlMetrics.bottomFullscreenIcon,
           color: Colors.white,
         ),
         onTap: _enterVerticalFeed,
@@ -1027,11 +1030,11 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       /// 全屏
       BottomControlType.fullscreen => ComBtn(
         width: widgetWidth,
-        height: 30,
+        height: PlayerControlMetrics.bottomButtonHeight,
         tooltip: isFullScreen ? '退出全屏' : '全屏',
         icon: isFullScreen
-            ? const Icon(Icons.fullscreen_exit, size: 24, color: Colors.white)
-            : const Icon(Icons.fullscreen, size: 24, color: Colors.white),
+            ? const Icon(Icons.fullscreen_exit, size: PlayerControlMetrics.bottomFullscreenIcon, color: Colors.white)
+            : const Icon(Icons.fullscreen, size: PlayerControlMetrics.bottomFullscreenIcon, color: Colors.white),
         onTap: () =>
             plPlayerController.triggerFullScreen(status: !isFullScreen),
         onSecondaryTap: () => plPlayerController.triggerFullScreen(

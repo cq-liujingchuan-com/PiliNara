@@ -9,6 +9,7 @@ import 'package:PiliPlus/common/widgets/dialog/report.dart';
 import 'package:PiliPlus/common/widgets/dialog/simple_dialog_option.dart';
 import 'package:PiliPlus/common/widgets/marquee.dart';
 import 'package:PiliPlus/common/widgets/player_bar.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/player_control_metrics.dart';
 import 'package:PiliPlus/http/danmaku.dart';
 import 'package:PiliPlus/http/danmaku_block.dart';
 import 'package:PiliPlus/http/live.dart';
@@ -1929,8 +1930,8 @@ class HeaderControlState extends State<HeaderControl>
 
   late final isFileSource = videoDetailCtr.isFileSource;
 
-  static const btnWidth = 42.0;
-  static const btnHeight = 34.0;
+  static const btnWidth = PlayerControlMetrics.headerButtonWidth;
+  static const btnHeight = PlayerControlMetrics.headerButtonHeight;
   static const btnStyle = ButtonStyle(padding: WidgetStatePropertyAll(.zero));
 
   @override
@@ -2057,12 +2058,12 @@ class HeaderControlState extends State<HeaderControl>
                   plPlayerController.setAlwaysOnTop(!isAlwaysOnTop),
               icon: isAlwaysOnTop
                   ? const Icon(
-                      size: 19,
+                      size: PlayerControlMetrics.headerIcon,
                       Icons.push_pin,
                       color: Colors.white,
                     )
                   : const Icon(
-                      size: 19,
+                      size: PlayerControlMetrics.headerIcon,
                       Icons.push_pin_outlined,
                       color: Colors.white,
                     ),
@@ -2079,7 +2080,7 @@ class HeaderControlState extends State<HeaderControl>
             onPressed: () => videoDetailCtr.onBlock(context),
             icon: const Icon(
               CustomIcons.shield_play_arrow,
-              size: 20,
+              size: PlayerControlMetrics.headerDanmakuIcon,
               color: Colors.white,
             ),
           ),
@@ -2096,7 +2097,7 @@ class HeaderControlState extends State<HeaderControl>
                     onPressed: videoDetailCtr.showSBDetail,
                     icon: const Icon(
                       MdiIcons.advertisements,
-                      size: 19,
+                      size: PlayerControlMetrics.headerIcon,
                       color: Colors.white,
                     ),
                   ),
@@ -2121,7 +2122,7 @@ class HeaderControlState extends State<HeaderControl>
             },
             icon: const Icon(
               Icons.picture_in_picture_outlined,
-              size: 19,
+              size: PlayerControlMetrics.headerIcon,
               color: Colors.white,
             ),
           ),
@@ -2220,7 +2221,7 @@ class HeaderControlState extends State<HeaderControl>
                     style: btnStyle,
                     icon: const Icon(
                       FontAwesomeIcons.arrowLeft,
-                      size: 15,
+                      size: PlayerControlMetrics.headerBackIcon,
                       color: Colors.white,
                     ),
                     onPressed: () =>
@@ -2237,7 +2238,7 @@ class HeaderControlState extends State<HeaderControl>
                       style: btnStyle,
                       icon: const Icon(
                         FontAwesomeIcons.house,
-                        size: 15,
+                        size: PlayerControlMetrics.headerBackIcon,
                         color: Colors.white,
                       ),
                       onPressed: plPlayerController.onCloseAll,
@@ -2266,7 +2267,7 @@ class HeaderControlState extends State<HeaderControl>
                           onPressed: videoDetailCtr.toAudioPage,
                           icon: const Icon(
                             Icons.headphones_outlined,
-                            size: 19,
+                            size: PlayerControlMetrics.headerIcon,
                             color: Colors.white,
                           ),
                         ),
@@ -2280,7 +2281,7 @@ class HeaderControlState extends State<HeaderControl>
                         onPressed: videoDetailCtr.onCast,
                         icon: const Icon(
                           Icons.cast,
-                          size: 19,
+                          size: PlayerControlMetrics.headerIcon,
                           color: Colors.white,
                         ),
                       ),
@@ -2301,7 +2302,7 @@ class HeaderControlState extends State<HeaderControl>
                       onPressed: videoDetailCtr.showShootDanmakuSheet,
                       icon: const Icon(
                         Icons.comment_outlined,
-                        size: 19,
+                        size: PlayerControlMetrics.headerIcon,
                         color: Colors.white,
                       ),
                     ),
@@ -2328,12 +2329,12 @@ class HeaderControlState extends State<HeaderControl>
                           },
                           icon: enableShowDanmaku
                               ? const Icon(
-                                  size: 20,
+                                  size: PlayerControlMetrics.headerDanmakuIcon,
                                   CustomIcons.dm_on,
                                   color: Colors.white,
                                 )
                               : const Icon(
-                                  size: 20,
+                                  size: PlayerControlMetrics.headerDanmakuIcon,
                                   CustomIcons.dm_off,
                                   color: Colors.white,
                                 ),
@@ -2350,7 +2351,7 @@ class HeaderControlState extends State<HeaderControl>
                     style: btnStyle,
                     onPressed: showSetDanmaku,
                     icon: const Icon(
-                      size: 20,
+                      size: PlayerControlMetrics.headerDanmakuIcon,
                       CustomIcons.dm_settings,
                       color: Colors.white,
                     ),
@@ -2369,7 +2370,7 @@ class HeaderControlState extends State<HeaderControl>
                     onPressed: showSettingSheet,
                     icon: const Icon(
                       Icons.more_vert_outlined,
-                      size: 19,
+                      size: PlayerControlMetrics.headerIcon,
                       color: Colors.white,
                     ),
                   ),

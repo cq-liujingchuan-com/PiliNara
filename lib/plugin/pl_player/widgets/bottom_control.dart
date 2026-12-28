@@ -2,6 +2,7 @@ import 'package:PiliPlus/common/widgets/progress_bar/audio_video_progress_bar.da
 import 'package:PiliPlus/common/widgets/progress_bar/segment_progress_bar.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/player_control_metrics.dart';
 import 'package:PiliPlus/plugin/pl_player/view/view.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
@@ -72,12 +73,20 @@ class BottomControl extends StatelessWidget {
     final bufferedBarColor = primary.withValues(alpha: 0.4);
 
     return Padding(
-      padding: const .symmetric(horizontal: 10, vertical: 12),
+      padding: const .symmetric(
+        horizontal: PlayerControlMetrics.bottomBarHorizontalPadding,
+        vertical: PlayerControlMetrics.bottomBarVerticalPadding,
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 0, 10, 7),
+            padding: const EdgeInsets.fromLTRB(
+              PlayerControlMetrics.bottomBarHorizontalPadding,
+              0,
+              PlayerControlMetrics.bottomBarHorizontalPadding,
+              PlayerControlMetrics.progressGap,
+            ),
             child: Obx(
               () => Offstage(
                 offstage: !controller.showControls.value,

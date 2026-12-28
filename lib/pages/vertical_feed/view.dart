@@ -6,9 +6,11 @@ import 'package:PiliPlus/pages/vertical_feed/feed_style.dart';
 import 'package:PiliPlus/pages/vertical_feed/controller.dart';
 import 'package:PiliPlus/pages/vertical_feed/long_press_seek.dart';
 import 'package:PiliPlus/pages/vertical_feed/models/feed_video.dart';
+import 'package:PiliPlus/pages/vertical_feed/widgets/feed_icon_button.dart';
 import 'package:PiliPlus/models/common/avatar_badge_type.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/player_control_metrics.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 // buildSeekPreviewWidget 定义在 view.dart 的 part 文件 widgets.dart 里，
 // part 文件不能被直接 import，这里引主库并用 show 限定取用。
@@ -190,17 +192,14 @@ class _TopBar extends StatelessWidget {
       child: SafeArea(
         bottom: false,
         child: SizedBox(
-          height: 44,
+          height: PlayerControlMetrics.headerButtonHeight,
           child: Row(
             children: [
-              IconButton(
+              FeedTopIconButton(
+                icon: FontAwesomeIcons.arrowLeft,
+                iconSize: PlayerControlMetrics.headerBackIcon,
                 tooltip: '返回',
-                onPressed: Get.back,
-                icon: const Icon(
-                  FontAwesomeIcons.arrowLeft,
-                  color: Colors.white,
-                  size: 15,
-                ),
+                onTap: Get.back,
               ),
               // 和播放页顶栏同一套排法：左侧一行状态文字，右侧搜索 + 更多
               const Text(
@@ -212,24 +211,16 @@ class _TopBar extends StatelessWidget {
                 ),
               ),
               const Spacer(),
-              IconButton(
+              FeedTopIconButton(
+                icon: Icons.search,
                 tooltip: '搜索',
-                onPressed: () => Get.toNamed('/search'),
-                icon: const Icon(
-                  Icons.search,
-                  color: Colors.white,
-                  size: 22,
-                ),
+                onTap: () => Get.toNamed('/search'),
               ),
               // 竖屏设置放右上角：弹幕、画质、倍速、画面比例、换一批都在这
-              IconButton(
+              FeedTopIconButton(
+                icon: Icons.more_vert_outlined,
                 tooltip: '竖屏设置',
-                onPressed: () => controller.openSettings(context),
-                icon: const Icon(
-                  Icons.more_vert_outlined,
-                  color: Colors.white,
-                  size: 19,
-                ),
+                onTap: () => controller.openSettings(context),
               ),
             ],
           ),
@@ -876,7 +867,7 @@ class _ActionRail extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _RailButton(
+          FeedRailIconButton(
             icon: liked
                 ? FontAwesomeIcons.solidThumbsUp
                 : FontAwesomeIcons.thumbsUp,
@@ -885,7 +876,7 @@ class _ActionRail extends StatelessWidget {
             onTap: controller.onLike,
           ),
           // 评论跟在点赞下面，和竖屏播放页的排法一致
-          _RailButton(
+          FeedRailIconButton(
             // 横屏「发弹幕」入口同款图标
             icon: Icons.comment_outlined,
             // 评论数跟点开的评论列表同源（详情 stat.reply），
@@ -896,7 +887,7 @@ class _ActionRail extends StatelessWidget {
             onTap: () => _openReply(context, video),
           ),
           // 投币/收藏：弹的是横屏视频页同一个面板，不再跳回视频页
-          _RailButton(
+          FeedRailIconButton(
             icon: FontAwesomeIcons.b,
             color: coinNum > 0 ? accent : Colors.white,
             // 显示的是这条视频的投币总数（不足一万带「个」，过万折算成「万」）；
@@ -904,20 +895,20 @@ class _ActionRail extends StatelessWidget {
             label: video.coinLabel,
             onTap: controller.actionCoin,
           ),
-          _RailButton(
+          FeedRailIconButton(
             icon: hasFav ? FontAwesomeIcons.solidStar : FontAwesomeIcons.star,
             color: hasFav ? accent : Colors.white,
             semanticLabel: hasFav ? '已收藏' : '收藏',
             onTap: () => controller.actionFav(context),
             onLongPress: () => controller.actionFav(context, isLongPress: true),
           ),
-          _RailButton(
+          FeedRailIconButton(
             icon: FontAwesomeIcons.shareFromSquare,
             semanticLabel: '分享',
             onTap: controller.onShare,
           ),
           // 稍后再看：和横屏播放页同一个接口；已加入时实心图标 + 主题色高亮
-          _RailButton(
+          FeedRailIconButton(
             icon: video.isLater
                 ? Icons.watch_later
                 : Icons.watch_later_outlined,
@@ -959,69 +950,6 @@ class _ActionRail extends StatelessWidget {
   }
 }
 
-class _RailButton extends StatelessWidget {
-  const _RailButton({
-    required this.icon,
-    this.label,
-    this.semanticLabel,
-    required this.onTap,
-    this.onLongPress,
-    this.color = Colors.white,
-  });
-
-  final IconData icon;
-  /// 图标下方的文字；收藏/分享/稍后再看只显示图标，不传即可。
-  final String? label;
-
-  /// 仅用于无障碍朗读，不显示在界面上。
-  final String? semanticLabel;
-  final VoidCallback onTap;
-  final VoidCallback? onLongPress;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        feedBack();
-        onTap();
-      },
-      onLongPress: onLongPress == null
-          ? null
-          : () {
-              feedBack();
-              onLongPress!();
-            },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 7),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 30,
-              color: color,
-              semanticLabel: semanticLabel,
-              shadows: const [Shadow(blurRadius: 6, color: Colors.black54)],
-            ),
-            if (label != null) ...[
-              const SizedBox(height: 2),
-              Text(
-                label!,
-                style: const TextStyle(
-                  fontSize: 11,
-                  color: Colors.white,
-                  shadows: [Shadow(blurRadius: 4, color: Colors.black54)],
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
 
 class _BottomInfo extends StatelessWidget {
   const _BottomInfo({
@@ -1336,21 +1264,28 @@ class _ControlBar extends StatelessWidget {
             Row(
               children: [
                 // 这一行（播放/暂停 + 时间）仍然内缩，只有进度条通栏
-                const SizedBox(width: 12),
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    if (!active) return;
-                    feedBack();
-                    controller.togglePlay();
-                  },
-                  child: Icon(
-                    playing ? Icons.pause : Icons.play_arrow,
-                    size: 20,
-                    color: Colors.white,
+                const SizedBox(
+                  width: PlayerControlMetrics.bottomBarHorizontalPadding,
+                ),
+                SizedBox(
+                  width: PlayerControlMetrics.playPauseButtonWidth,
+                  height: PlayerControlMetrics.playPauseButtonHeight,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      if (!active) return;
+                      feedBack();
+                      controller.togglePlay();
+                    },
+                    child: Center(
+                      child: Icon(
+                        playing ? Icons.pause : Icons.play_arrow,
+                        size: PlayerControlMetrics.playPauseIcon,
+                        color: Colors.white,
+                      ),
+                    ),
                   ),
                 ),
-                const SizedBox(width: 6),
                 Text(
                   '${_formatDuration(position)} / ${_formatDuration(duration)}',
                   style: const TextStyle(fontSize: 12, color: Colors.white),
@@ -1379,7 +1314,7 @@ class _ControlBar extends StatelessWidget {
                 const SizedBox(width: 12),
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: PlayerControlMetrics.progressGap),
             if (active) _FeedProgressBar(controller: controller),
           ],
         ),
@@ -1405,7 +1340,10 @@ class _BottomBar extends StatelessWidget {
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 4, 6, 6),
+        padding: const EdgeInsets.symmetric(
+          horizontal: PlayerControlMetrics.bottomBarHorizontalPadding,
+          vertical: PlayerControlMetrics.bottomBarVerticalPadding,
+        ),
         child: Row(
           children: [
             Expanded(
@@ -1429,7 +1367,7 @@ class _BottomBar extends StatelessWidget {
                       const SizedBox(width: 12),
                       const Icon(
                         Icons.comment_outlined,
-                        size: 17,
+                        size: PlayerControlMetrics.actionIcon,
                         color: Colors.white38,
                       ),
                       const SizedBox(width: 6),
@@ -1467,9 +1405,8 @@ class _BottomBar extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(width: 4),
             // 应用内画中画：当前这条收进可拖动的小窗，不打断播放
-            _BottomIcon(
+            FeedBottomIconButton(
               icon: Icons.picture_in_picture_alt_outlined,
               semanticLabel: '画中画',
               onTap: () {
@@ -1478,8 +1415,9 @@ class _BottomBar extends StatelessWidget {
               },
             ),
             // 最右下角：退出竖屏并回到视频详情页按当前进度继续播放
-            _BottomIcon(
+            FeedBottomIconButton(
               icon: Icons.fullscreen_exit,
+              iconSize: PlayerControlMetrics.bottomFullscreenIcon,
               semanticLabel: '退出竖屏',
               onTap: () {
                 feedBack();
@@ -1514,7 +1452,7 @@ class _DanmakuToggle extends StatelessWidget {
           child: Center(
             child: Icon(
               on ? CustomIcons.dm_on : CustomIcons.dm_off,
-              size: 20,
+              size: PlayerControlMetrics.headerDanmakuIcon,
               color: Colors.white,
               semanticLabel: on ? '关闭弹幕' : '开启弹幕',
             ),
@@ -1525,32 +1463,6 @@ class _DanmakuToggle extends StatelessWidget {
   }
 }
 
-class _BottomIcon extends StatelessWidget {
-  const _BottomIcon({
-    required this.icon,
-    required this.semanticLabel,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  /// 仅用于无障碍朗读，不显示在界面上。
-  final String semanticLabel;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    const color = Colors.white;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: SizedBox(
-        width: 52,
-        height: 40,
-        child: Icon(icon, size: 20, color: color, semanticLabel: semanticLabel),
-      ),
-    );
-  }
-}
 
 class _FeedProgressBar extends StatelessWidget {
   const _FeedProgressBar({required this.controller});
