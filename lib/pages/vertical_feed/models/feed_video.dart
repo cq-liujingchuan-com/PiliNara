@@ -66,6 +66,10 @@ class FeedVideo {
   bool isFollowed;
   bool liked = false;
 
+  /// 是否已加入「稍后再看」：从详情页带进来的首条沿用其状态，
+  /// 其余条目从本次竖屏里的操作开始记录，按条目各自保留。
+  bool isLater = false;
+
   /// 投币数量：竖屏流里就地投币，投过就记在这一条上
   int coinNum = 0;
 

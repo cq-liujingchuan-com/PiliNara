@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/member.dart';
+import 'package:PiliPlus/http/user.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models_new/member_card_info/data.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
@@ -20,6 +21,7 @@ import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/danmaku_density_trend.dart';
+import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/share_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -421,6 +423,8 @@ class VerticalFeedController extends GetxController with BlockMixin {
     if (seed == null) return;
     if (args is Map) _applyQualitySeed(args);
     _fromPlayer = args is Map && args['fromPlayer'] == true;
+    // 横屏详情页已经知道首条是否在稍后再看里：带进来，避免重复添加
+    if (args is Map && args['initialLater'] == true) seed.isLater = true;
     final onSwitchedAway = args is Map ? args['onSwitchedAway'] : null;
     if (onSwitchedAway is VoidCallback) {
       _onSwitchedAway = onSwitchedAway;
@@ -1462,6 +1466,39 @@ class VerticalFeedController extends GetxController with BlockMixin {
         SmartDialog.showToast(errMsg ?? (unfollow ? '取消关注失败' : '关注失败'));
       default:
         break;
+    }
+  }
+
+  /// 正在请求稍后再看的 bvid：同一集连点只发一次
+  final Set<String> _laterBusy = <String>{};
+
+  /// 稍后再看：和横屏视频页同一对接口（toViewLater / toViewDel）。
+  /// 未加入就加入，已加入再点移出；状态按条目记在 [FeedVideo.isLater] 上，
+  /// 滑走再滑回来仍然保留。接口内部已弹成功/失败提示。
+  Future<void> toggleLater() async {
+    final video = currentVideo;
+    final bvid = video?.bvid;
+    if (video == null || bvid == null || bvid.isEmpty) {
+      SmartDialog.showToast('视频信息尚未就绪');
+      return;
+    }
+    if (!Accounts.main.isLogin) {
+      SmartDialog.showToast('账号未登录');
+      return;
+    }
+    if (!_laterBusy.add(bvid)) return;
+    try {
+      final inLater = video.isLater;
+      final res = inLater
+          ? await UserHttp.toViewDel(aids: IdUtils.bv2av(bvid))
+          : await UserHttp.toViewLater(bvid: bvid);
+      if (_closed) return;
+      if (res.isSuccess) {
+        video.isLater = !inLater;
+        videos.refresh();
+      }
+    } finally {
+      _laterBusy.remove(bvid);
     }
   }
 

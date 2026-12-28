@@ -63,6 +63,17 @@ void main() {
       expect(video.coinCount, 10001);
       expect(video.coinLabel, '1万');
     });
+
+    test('稍后再看：默认未加入，状态按条目各自记录', () {
+      final first = FeedVideo(bvid: 'BV1');
+      final second = FeedVideo(bvid: 'BV2');
+      expect(first.isLater, isFalse);
+      first.isLater = true;
+      expect(first.isLater, isTrue);
+      // 滑到别的视频不受上一条影响，滑回来仍保留
+      expect(second.isLater, isFalse);
+      expect(first.isLater, isTrue);
+    });
   });
 
   group('竖屏长按横滑快进换算', () {

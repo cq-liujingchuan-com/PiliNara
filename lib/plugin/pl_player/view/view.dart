@@ -1117,6 +1117,8 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         'seasonTitle': detail.ugcSeason?.title,
         'fromPlayer': true,
         'resume': plPlayerController.playerStatus.isPlaying,
+        // 首条是否已在稍后再看里沿用详情页状态，避免竖屏里重复添加
+        'initialLater': introController.hasLater.value,
         // 首条沿用播放器里正在播的源、不走竖屏自己的 _startPlay，
         // 设置面板需要的画质列表/当前画质/可选画质由本页快照给它。
         'initialFormats': videoDetailController.data.supportFormats,

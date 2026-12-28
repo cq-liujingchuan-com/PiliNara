@@ -916,6 +916,15 @@ class _ActionRail extends StatelessWidget {
             label: '分享',
             onTap: controller.onShare,
           ),
+          // 稍后再看：和横屏播放页同一个接口；已加入时实心图标 + 主题色高亮
+          _RailButton(
+            icon: video.isLater
+                ? Icons.watch_later
+                : Icons.watch_later_outlined,
+            color: video.isLater ? accent : Colors.white,
+            label: '稍后再看',
+            onTap: controller.toggleLater,
+          ),
         ],
       ),
     );
