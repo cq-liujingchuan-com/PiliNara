@@ -907,13 +907,13 @@ class _ActionRail extends StatelessWidget {
           _RailButton(
             icon: hasFav ? FontAwesomeIcons.solidStar : FontAwesomeIcons.star,
             color: hasFav ? accent : Colors.white,
-            label: hasFav ? '已收藏' : '收藏',
+            semanticLabel: hasFav ? '已收藏' : '收藏',
             onTap: () => controller.actionFav(context),
             onLongPress: () => controller.actionFav(context, isLongPress: true),
           ),
           _RailButton(
             icon: FontAwesomeIcons.shareFromSquare,
-            label: '分享',
+            semanticLabel: '分享',
             onTap: controller.onShare,
           ),
           // 稍后再看：和横屏播放页同一个接口；已加入时实心图标 + 主题色高亮
@@ -922,7 +922,7 @@ class _ActionRail extends StatelessWidget {
                 ? Icons.watch_later
                 : Icons.watch_later_outlined,
             color: video.isLater ? accent : Colors.white,
-            label: '稍后再看',
+            semanticLabel: video.isLater ? '移出稍后再看' : '稍后再看',
             onTap: controller.toggleLater,
           ),
         ],
@@ -962,14 +962,19 @@ class _ActionRail extends StatelessWidget {
 class _RailButton extends StatelessWidget {
   const _RailButton({
     required this.icon,
-    required this.label,
+    this.label,
+    this.semanticLabel,
     required this.onTap,
     this.onLongPress,
     this.color = Colors.white,
   });
 
   final IconData icon;
-  final String label;
+  /// 图标下方的文字；收藏/分享/稍后再看只显示图标，不传即可。
+  final String? label;
+
+  /// 仅用于无障碍朗读，不显示在界面上。
+  final String? semanticLabel;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
   final Color color;
@@ -997,17 +1002,20 @@ class _RailButton extends StatelessWidget {
               icon,
               size: 30,
               color: color,
+              semanticLabel: semanticLabel,
               shadows: const [Shadow(blurRadius: 6, color: Colors.black54)],
             ),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              style: const TextStyle(
-                fontSize: 11,
-                color: Colors.white,
-                shadows: [Shadow(blurRadius: 4, color: Colors.black54)],
+            if (label != null) ...[
+              const SizedBox(height: 2),
+              Text(
+                label!,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: Colors.white,
+                  shadows: [Shadow(blurRadius: 4, color: Colors.black54)],
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ),
@@ -1463,7 +1471,7 @@ class _BottomBar extends StatelessWidget {
             // 应用内画中画：当前这条收进可拖动的小窗，不打断播放
             _BottomIcon(
               icon: Icons.picture_in_picture_alt_outlined,
-              label: '画中画',
+              semanticLabel: '画中画',
               onTap: () {
                 feedBack();
                 controller.enterAppPip();
@@ -1472,7 +1480,7 @@ class _BottomBar extends StatelessWidget {
             // 最右下角：退出竖屏并回到视频详情页按当前进度继续播放
             _BottomIcon(
               icon: Icons.fullscreen_exit,
-              label: '退出竖屏',
+              semanticLabel: '退出竖屏',
               onTap: () {
                 feedBack();
                 controller.exitVertical();
@@ -1520,12 +1528,13 @@ class _DanmakuToggle extends StatelessWidget {
 class _BottomIcon extends StatelessWidget {
   const _BottomIcon({
     required this.icon,
-    required this.label,
+    required this.semanticLabel,
     required this.onTap,
   });
 
   final IconData icon;
-  final String label;
+  /// 仅用于无障碍朗读，不显示在界面上。
+  final String semanticLabel;
   final VoidCallback onTap;
 
   @override
@@ -1537,14 +1546,7 @@ class _BottomIcon extends StatelessWidget {
       child: SizedBox(
         width: 52,
         height: 40,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 20, color: color),
-            const SizedBox(height: 1),
-            Text(label, style: const TextStyle(fontSize: 9, color: color)),
-          ],
-        ),
+        child: Icon(icon, size: 20, color: color, semanticLabel: semanticLabel),
       ),
     );
   }
